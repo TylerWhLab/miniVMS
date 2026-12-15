@@ -492,6 +492,102 @@ namespace VideoMonitor.Services
             return Convert.ToInt64(result);
         }
 
+        // 녹화 검색(사용자가 선택한 검색 시간 범위만)
+        public async Task<List<Recording>> SearchRecordingsAsync(
+            string cameraId,
+            DateTimeOffset from,
+            DateTimeOffset toExclusive)
+        {
+            var recordings = new List<Recording>();
+
+            const string sql = """
+        SELECT
+            recording_id,
+            camera_id,
+            file_path,
+            started_at,
+            ended_at,
+            duration_seconds,
+            file_size_bytes,
+            status,
+            error_message,
+            created_at
+        FROM recordings
+        WHERE camera_id = $1
+          AND status = 'COMPLETED'
+          AND ended_at IS NOT NULL
+          AND started_at < $3
+          AND ended_at >= $2
+        ORDER BY started_at DESC;
+        """;
+
+            await using var command =
+                _dataSource.CreateCommand(sql);
+
+            // PostgreSQL timestamptz에는 UTC 기준으로 전달
+            command.Parameters.AddWithValue(
+                cameraId);
+
+            command.Parameters.AddWithValue(
+                from.ToUniversalTime());
+
+            command.Parameters.AddWithValue(
+                toExclusive.ToUniversalTime()); // toExclusive : 종료일의 다음 날 00:00을 검색 상한으로 설정 -> 사용자가 종료일을 선택한 날짜까지 포함해서 검색
+
+            await using var reader =
+                await command.ExecuteReaderAsync();
+
+            while (await reader.ReadAsync())
+            {
+                DateTime startedUtc = reader.GetDateTime(3);
+                DateTime endedUtc = reader.GetDateTime(4);
+                DateTime createdUtc = reader.GetDateTime(9);
+
+                var recording = new Recording
+                {
+                    RecordingId = reader.GetInt64(0),
+
+                    CameraId = reader.GetString(1),
+
+                    FilePath = reader.GetString(2),
+
+                    StartedAt = new DateTimeOffset(
+                        DateTime.SpecifyKind(
+                            startedUtc,
+                            DateTimeKind.Utc)),
+
+                    EndedAt = new DateTimeOffset(
+                        DateTime.SpecifyKind(
+                            endedUtc,
+                            DateTimeKind.Utc)),
+
+                    DurationSeconds = reader.IsDBNull(5)
+                        ? 0
+                        : reader.GetInt32(5),
+
+                    FileSizeBytes = reader.IsDBNull(6)
+                        ? 0
+                        : reader.GetInt64(6),
+
+                    Status = reader.GetString(7),
+
+                    ErrorMessage = reader.IsDBNull(8)
+                        ? null
+                        : reader.GetString(8),
+
+                    CreatedAt = new DateTimeOffset(
+                        DateTime.SpecifyKind(
+                            createdUtc,
+                            DateTimeKind.Utc))
+                };
+
+                recordings.Add(recording);
+            }
+
+            return recordings;
+        }
+
+
 
     }
 }

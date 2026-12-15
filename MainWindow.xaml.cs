@@ -68,7 +68,7 @@ namespace VideoMonitor
         private const int MaxReconnectAttempts = 5;
 
         // 녹화 서비스
-        private RecordingService? _recordingService;
+        private RecordingManager? _recordingManager;
 
         public MainWindow()
         {
@@ -515,11 +515,12 @@ namespace VideoMonitor
             }
 
             // 녹화
-            InitializeRecordingService();
+            InitializeRecordingManager();
         }
 
 
-        private void InitializeRecordingService()
+
+        private void InitializeRecordingManager()
         {
             string ffmpegPath =
                 Environment.GetEnvironmentVariable(
@@ -531,27 +532,64 @@ namespace VideoMonitor
                     "VIDEOMONITOR_RECORDINGS")
                 ?? @"C:\VideoMonitor\Recordings";
 
-            // 테스트 단계에서는 30초 단위 분할
-            _recordingService = new RecordingService(
+            _recordingManager = new RecordingManager(
                 ffmpegPath,
                 recordingRoot,
                 segmentSeconds: 30);
 
-            // 녹화 파일 완성 이벤트
-            _recordingService.SegmentCompleted +=
+            // 녹화 파일 DB 저장 이벤트
+            _recordingManager.SegmentCompleted +=
                 SaveRecordingSegmentAsync;
 
-            // 녹화 상태 이벤트
-            _recordingService.LogGenerated +=
-                RecordingService_LogGenerated;
+            // 로그 이벤트
+            _recordingManager.LogGenerated +=
+                RecordingManager_LogGenerated;
+
+            // 카메라별 녹화 상태 이벤트
+            _recordingManager.RecordingStateChanged +=
+                RecordingManager_RecordingStateChanged;
 
             AddLog(
                 "SYSTEM",
-                "녹화 서비스 초기화 완료");
+                "다중 카메라 녹화 관리자 초기화 완료");
+        }
+
+        // 녹화 상태 전달
+        private void RecordingManager_RecordingStateChanged(
+            string cameraId,
+            bool isRecording)
+        {
+            if (_isClosing || Dispatcher.HasShutdownStarted)
+                return;
+
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                TextBlock? statusText = cameraId switch
+                {
+                    "CAM-01" => Cam01RecordingStatusText,
+                    "CAM-02" => Cam02RecordingStatusText,
+                    "CAM-03" => Cam03RecordingStatusText,
+                    "CAM-04" => Cam04RecordingStatusText,
+                    _ => null
+                };
+
+                if (statusText == null)
+                    return;
+
+                statusText.Text = isRecording
+                    ? "REC: ON"
+                    : "REC: OFF";
+
+                statusText.Foreground = isRecording
+                    ? Brushes.Red
+                    : Brushes.LightGray;
+            });
         }
 
 
+
         // 녹화 시작 버튼
+
         private async void StartRecording_Click(
             object sender,
             RoutedEventArgs e)
@@ -562,59 +600,105 @@ namespace VideoMonitor
                 return;
             }
 
-            // 현재는 CAM-01부터 검증
-            if (SelectedCamera.CameraId != "CAM-01")
+            if (_recordingManager == null)
             {
-                AddLog(
-                    "WARNING",
-                    "현재 단계에서는 CAM-01 녹화만 지원합니다.");
-
-                return;
-            }
-
-            if (_recordingService == null)
-            {
-                AddLog("ERROR", "녹화 서비스가 초기화되지 않았습니다.");
+                AddLog("ERROR", "녹화 관리자가 초기화되지 않았습니다.");
                 return;
             }
 
             try
             {
-                await _recordingService.StartAsync(SelectedCamera);
+                await _recordingManager.StartAsync(SelectedCamera);
             }
             catch (Exception ex)
             {
                 AddLog(
                     "ERROR",
-                    $"녹화 시작 실패: {ex.Message}");
+                    $"{SelectedCamera.CameraId} 녹화 시작 실패: {ex.Message}");
 
                 MessageBox.Show(
                     $"녹화 시작 실패\n{ex.Message}");
             }
         }
 
+
         // 녹화 정지 버튼
+
         private async void StopRecording_Click(
             object sender,
             RoutedEventArgs e)
         {
-            if (_recordingService == null ||
-                !_recordingService.IsRecording)
+            if (SelectedCamera == null)
             {
-                AddLog("WARNING", "현재 진행 중인 녹화가 없습니다.");
+                AddLog("WARNING", "녹화를 정지할 카메라를 선택하세요.");
                 return;
             }
 
+            if (_recordingManager == null)
+                return;
+
             try
             {
-                await _recordingService.StopAsync();
+                await _recordingManager.StopAsync(
+                    SelectedCamera.CameraId);
             }
             catch (Exception ex)
             {
                 AddLog(
                     "ERROR",
-                    $"녹화 정지 실패: {ex.Message}");
+                    $"{SelectedCamera.CameraId} 녹화 정지 실패: {ex.Message}");
             }
+        }
+
+
+        // 전체 카메라 녹화 시작
+        private async void StartAllRecording_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_recordingManager == null)
+            {
+                AddLog("ERROR", "녹화 관리자가 초기화되지 않았습니다.");
+                return;
+            }
+
+            var cameras = CameraGroups
+                .SelectMany(g => g.Cameras)
+                .ToList();
+
+            if (cameras.Count == 0)
+            {
+                AddLog("WARNING", "등록된 카메라가 없습니다.");
+                return;
+            }
+
+            await _recordingManager.StartAllAsync(cameras);
+        }
+
+
+        // 전체 녹화 정지
+        private async void StopAllRecording_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_recordingManager == null)
+                return;
+
+            await _recordingManager.StopAllAsync();
+        }
+
+        // 녹화 로그 이벤트 연결
+        private void RecordingManager_LogGenerated(
+            string level,
+            string message)
+        {
+            if (_isClosing || Dispatcher.HasShutdownStarted)
+                return;
+
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                AddLog(level, message);
+            });
         }
 
 
@@ -709,12 +793,12 @@ namespace VideoMonitor
             _libVlc?.Dispose();
             _libVlc = null;
 
-            // 4. 녹화 서비스 정리(FFmpeg 프로세스 종료)
-            if (_recordingService != null)
+            // 4. 모든 카메라 녹화 서비스 정리(FFmpeg 프로세스 종료)
+            if (_recordingManager != null)
             {
-                await _recordingService.DisposeAsync();
+                await _recordingManager.DisposeAsync();
 
-                _recordingService = null;
+                _recordingManager = null;
             }
 
             // 5. PostgreSQL 정리
@@ -881,5 +965,44 @@ namespace VideoMonitor
                     $"이벤트 로그 저장 실패: {ex.Message}");
             }
         }
+
+        // 녹화 검색 및 재생 화면으로 이동하는 버튼 클릭
+        private void OpenRecordingWindow_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_databaseService == null)
+            {
+                MessageBox.Show(
+                    "데이터베이스 연결이 필요합니다.");
+
+                return;
+            }
+
+            if (_libVlc == null)
+            {
+                MessageBox.Show(
+                    "VLC 엔진이 초기화되지 않았습니다.");
+
+                return;
+            }
+
+            var cameras = CameraGroups
+                .SelectMany(g => g.Cameras)
+                .ToList();
+
+            var window = new RecordingWindow(
+                _databaseService,
+                _libVlc,
+                cameras)
+            {
+                Owner = this
+            };
+
+            window.ShowDialog();
+        }
+
+
+
     }
 }

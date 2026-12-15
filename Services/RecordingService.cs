@@ -42,6 +42,9 @@ namespace VideoMonitor.Services
         // 녹화 상태 및 로그 이벤트
         public event Action<string, string>? LogGenerated;
 
+        // 녹화 시작 및 종료 상태 통지
+        public event Action<bool>? RecordingStateChanged;
+
         public bool IsRecording
         {
             get
@@ -236,6 +239,8 @@ namespace VideoMonitor.Services
 
                 _process = process;
 
+                RecordingStateChanged?.Invoke(true);
+
                 // CSV 파일 감시 시작
                 _monitorTask = Task.Run(
                     MonitorSegmentListAsync);
@@ -255,7 +260,7 @@ namespace VideoMonitor.Services
             return Task.CompletedTask;
         }
 
-        // 녹화 파일 목록 감시
+        // 상위 관리 클래스에 종료 상태를 전달
         private async Task MonitorSegmentListAsync()
         {
             Process? process = _process;
@@ -272,7 +277,6 @@ namespace VideoMonitor.Services
                     await Task.Delay(1000);
                 }
 
-                // FFmpeg 종료 후 마지막 파일 처리
                 await ProcessSegmentListAsync();
 
                 if (!_stopRequested)
@@ -288,6 +292,10 @@ namespace VideoMonitor.Services
                 LogGenerated?.Invoke(
                     "ERROR",
                     $"{_cameraId} 녹화 감시 오류: {ex.Message}");
+            }
+            finally
+            {
+                RecordingStateChanged?.Invoke(false);
             }
         }
 
@@ -553,6 +561,8 @@ namespace VideoMonitor.Services
                 _cameraId = null;
                 _sessionListPath = null;
                 _outputDirectory = null;
+
+                RecordingStateChanged?.Invoke(false);
             }
         }
 

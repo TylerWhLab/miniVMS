@@ -67,6 +67,11 @@
                                FontWeight="Bold"/>
                 </Border>
 
+                <Button Content="녹화 검색 / 재생"
+        Background="#1D4ED8"
+        BorderBrush="#1D4ED8"
+        Click="OpenRecordingWindow_Click"/>
+
 
                 <Button Content="4분할"
         Click="QuadView_Click"
@@ -84,7 +89,17 @@
         Background="#334155"
         BorderBrush="#334155"/>
 
-                
+                <Button Content="전체 녹화 시작"
+        Background="#92400E"
+        BorderBrush="#92400E"
+        Click="StartAllRecording_Click"/>
+
+                <Button Content="전체 녹화 정지"
+        Background="#991B1B"
+        BorderBrush="#991B1B"
+        Click="StopAllRecording_Click"/>
+
+
                 <Button Content="녹화 시작"
                     Background="#B45309"
                     BorderBrush="#B45309"
@@ -274,12 +289,30 @@
                             <Border Grid.Row="2"
                                     Background="#1E293B">
 
-                                <TextBlock x:Name="Cam01StatusText"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock x:Name="Cam01StatusText"
+                                   Grid.Column="0"
                                    Text="상태: 연결 대기"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
-                                   FontSize="11"/>          
+                                   FontSize="11"/>
+
+                                <TextBlock x:Name="Cam01RecordingStatusText"
+                                   Grid.Column="1"
+                                   Text="REC: OFF"
+                                   Foreground="LightGray"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="10,0"
+                                   FontSize="11"/>
+
+                                </Grid>
 
                             </Border>
                         </Grid>
@@ -316,12 +349,31 @@
                             <Border Grid.Row="2"
                                 Background="#1E293B">
 
-                                <TextBlock x:Name="Cam02StatusText"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock x:Name="Cam02StatusText"
+                                           Grid.Column="0"
                                    Text="상태: 연결 대기"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
                                    FontSize="11"/>
+
+                                    <TextBlock x:Name="Cam02RecordingStatusText"
+                                   Grid.Column="1"
+                                   Text="REC: OFF"
+                                   Foreground="LightGray"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="10,0"
+                                   FontSize="11"/>
+
+                                </Grid>
+
                             </Border>
                         </Grid>
                     </Border>
@@ -356,12 +408,32 @@
 
                             <Border Grid.Row="2"
                                 Background="#1E293B">
-                                <TextBlock x:Name="Cam03StatusText"
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock x:Name="Cam03StatusText"
+                                           Grid.Column="0"
                                    Text="상태: 연결 대기"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
                                    FontSize="11"/>
+
+                                    <TextBlock x:Name="Cam03RecordingStatusText"
+                                   Grid.Column="1"
+                                   Text="REC: OFF"
+                                   Foreground="LightGray"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="10,0"
+                                   FontSize="11"/>
+
+                                </Grid>
+
                             </Border>
                         </Grid>
                     </Border>
@@ -397,12 +469,31 @@
                             <Border Grid.Row="2"
                                 Background="#1E293B">
 
-                                <TextBlock x:Name="Cam04StatusText"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <TextBlock x:Name="Cam04StatusText"
+                                    Grid.Column="0"
                                     Text="상태: 연결 대기"
                                     Foreground="#94A3B8"
                                     VerticalAlignment="Center"
                                     Margin="10,0"
                                     FontSize="11"/>
+
+                                    <TextBlock x:Name="Cam04RecordingStatusText"
+                                   Grid.Column="1"
+                                   Text="REC: OFF"
+                                   Foreground="LightGray"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Margin="10,0"
+                                   FontSize="11"/>
+
+                                </Grid>
+
                             </Border>
                         </Grid>
                     </Border>
