@@ -1,0 +1,76 @@
+﻿
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace VideoMonitor.Models
+{
+    public class Camera : INotifyPropertyChanged // property가 변경되면 wpf에 통지하여 새로운 값이 출력되도록 데이터 바인딩할 수 있음
+    {
+        private string _cameraId = "";
+        private string _name = "";
+        private string _building = "";
+        private string _ipAddress = "";
+        private string _rtspUrl = "";
+
+        public string CameraId
+        {
+            get => _cameraId;
+            set => SetField(ref _cameraId, value);
+        }
+
+        public string Name
+        {
+            get => _name;
+            set => SetField(ref _name, value);
+        }
+
+        public string Building
+        {
+            get => _building;
+            set => SetField(ref _building, value);
+        }
+
+        public string IpAddress
+        {
+            get => _ipAddress;
+            set => SetField(ref _ipAddress, value);
+        }
+
+        public string RtspUrl
+        {
+            get => _rtspUrl;
+            set => SetField(ref _rtspUrl, value);
+        }
+
+        // TreeView에 표시할 이름
+        public string DisplayName => $"{CameraId} | {Name}";
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        protected bool SetField<T>(
+            ref T field,
+            T value,
+            [CallerMemberName] string? propertyName = null)
+        {
+            if (Equals(field, value))
+                return false;
+
+            field = value;
+
+            PropertyChanged?.Invoke(
+                this,
+                new PropertyChangedEventArgs(propertyName));
+
+            // ID 또는 이름이 바뀌면 표시 이름도 갱신
+            if (propertyName == nameof(CameraId) ||
+                propertyName == nameof(Name))
+            {
+                PropertyChanged?.Invoke(
+                    this,
+                    new PropertyChangedEventArgs(nameof(DisplayName)));
+            }
+
+            return true;
+        }
+    }
+}

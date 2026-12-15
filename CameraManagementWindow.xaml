@@ -1,0 +1,170 @@
+﻿<Window x:Class="VideoMonitor.CameraManagementWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="카메라 관리"
+        Width="1000"
+        Height="650"
+        WindowStartupLocation="CenterOwner"
+        Background="#0B1220"
+        Foreground="#E5E7EB"
+        FontFamily="Segoe UI">
+
+    <Grid Margin="18">
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="60"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 제목 -->
+        <StackPanel>
+            <TextBlock Text="CAMERA MANAGEMENT"
+                       FontSize="22"
+                       FontWeight="Bold"
+                       Foreground="#60A5FA"/>
+
+            <TextBlock Text="카메라 장비 등록 및 관리"
+                       Foreground="#94A3B8"
+                       FontSize="12"/>
+        </StackPanel>
+
+        <!-- 메인 -->
+        <Grid Grid.Row="1" Margin="0,12,0,0">
+
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="1*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 카메라 목록 -->
+            <Border Background="#111827"
+                    BorderBrush="#263244"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10"
+                    Margin="0,0,10,0">
+
+                <DockPanel>
+
+                    <TextBlock DockPanel.Dock="Top"
+                               Text="등록된 카메라 목록"
+                               FontSize="15"
+                               FontWeight="Bold"
+                               Margin="0,0,0,12"/>
+
+                    <DataGrid x:Name="CameraGrid"
+                              ItemsSource="{Binding CameraItems}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              CanUserAddRows="False"
+                              SelectionMode="Single"
+                              SelectionChanged="CameraGrid_SelectionChanged"
+                              Background="#111827"
+                              Foreground="#E5E7EB"
+                              RowBackground="#111827"
+                              AlternatingRowBackground="#172033"
+                              GridLinesVisibility="Horizontal"
+                              HorizontalGridLinesBrush="#334155"
+                              BorderThickness="0">
+
+                        <DataGrid.ColumnHeaderStyle>
+                            <Style TargetType="{x:Type DataGridColumnHeader}">
+                                <Setter Property="Background" Value="#1E293B"/>
+                                <Setter Property="Foreground" Value="#E5E7EB"/>
+                                <Setter Property="Padding" Value="8"/>
+                            </Style>
+                        </DataGrid.ColumnHeaderStyle>
+
+                        <DataGrid.Columns>
+
+                            <DataGridTextColumn Header="건물"
+                                                Binding="{Binding Building}"
+                                                Width="*"/>
+
+                            <DataGridTextColumn Header="카메라 ID"
+                                                Binding="{Binding CameraId}"
+                                                Width="*"/>
+
+                            <DataGridTextColumn Header="이름"
+                                                Binding="{Binding Name}"
+                                                Width="*"/>
+
+                            <DataGridTextColumn Header="IP 주소"
+                                                Binding="{Binding IpAddress}"
+                                                Width="*"/>
+
+                        </DataGrid.Columns>
+
+                    </DataGrid>
+
+                </DockPanel>
+
+            </Border>
+
+            <!-- 오른쪽 입력 영역 -->
+            <Border Grid.Column="1"
+                    Background="#111827"
+                    BorderBrush="#263244"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="16">
+
+                <StackPanel>
+
+                    <TextBlock Text="카메라 정보"
+                               FontSize="16"
+                               FontWeight="Bold"
+                               Margin="0,0,0,18"/>
+
+                    <TextBlock Text="카메라 ID"/>
+                    <TextBox x:Name="CameraIdBox"
+                             Margin="0,5,0,12"
+                             Padding="7"/>
+
+                    <TextBlock Text="카메라 이름"/>
+                    <TextBox x:Name="CameraNameBox"
+                             Margin="0,5,0,12"
+                             Padding="7"/>
+
+                    <TextBlock Text="설치 건물"/>
+                    <ComboBox x:Name="BuildingComboBox"
+                              ItemsSource="{Binding CameraGroups}"
+                              DisplayMemberPath="Name"
+                              Margin="0,5,0,12"
+                              Padding="5"/>
+
+                    <TextBlock Text="IP 주소"/>
+                    <TextBox x:Name="IpAddressBox"
+                             Margin="0,5,0,12"
+                             Padding="7"/>
+
+                    <TextBlock Text="RTSP URL"/>
+                    <TextBox x:Name="RtspUrlBox"
+                             Margin="0,5,0,18"
+                             Padding="7"/>
+
+                    <Button Content="카메라 등록"
+                            Click="AddButton_Click"
+                            Margin="0,3,0,8"/>
+
+                    <Button Content="정보 수정"
+                            Click="UpdateButton_Click"
+                            Background="#0F766E"
+                            BorderBrush="#0F766E"
+                            Margin="0,3,0,8"/>
+
+                    <Button Content="카메라 삭제"
+                            Click="DeleteButton_Click"
+                            Background="#B91C1C"
+                            BorderBrush="#B91C1C"
+                            Margin="0,3,0,8"/>
+
+                </StackPanel>
+
+            </Border>
+
+        </Grid>
+
+    </Grid>
+
+</Window>

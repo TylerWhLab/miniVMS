@@ -1,0 +1,319 @@
+﻿
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using VideoMonitor.Models;
+using VideoMonitor.Services; // DB 연결
+
+namespace VideoMonitor
+{
+    /* 카메라를 등록하고 수정
+     * 카메라 등록: ObservableCollection.Add()
+     * 카메라 수정: 객체 속성 변경
+     * 카메라 삭제: ObservableCollection.Remove()
+     * 건물 변경: 기존 그룹에서 제거하고 새로운 그룹에 등록
+     */
+    public partial class CameraManagementWindow : Window
+    {
+        public ObservableCollection<CameraGroup> CameraGroups { get; }
+
+        public ObservableCollection<Camera> CameraItems { get; }
+
+        private Camera? _selectedCamera;
+
+        // 메인 화면에 이벤트 전달
+        // LogGenerated?.Invoke(""); 를 통해 전달할 수 있음
+        // public : 클래스 외부에서 접근
+        // event : 이벤트 멤버로 지정, 외부에서 이벤트를 직접 실행(invoke)하거나 덮어쓰기(=) 못하도록 보호
+        // Action : 반환값이 없는 메서드를 담을 수 있는 기본 델리게이트(generic delegate), 이 메서드의 인자의 타입은 string -> C의 함수 포인터 같은 역할
+        //          이벤트를 감지한 다른 클래스에서 메서드를 구현함
+        // ? : nullable : 이벤트 구독자가 없으면 null 값을 가질 수 있음
+        public event Action<string>? LogGenerated;
+
+        private readonly DatabaseService _databaseService; // DB 연동
+
+        public CameraManagementWindow(
+            ObservableCollection<CameraGroup> cameraGroups,
+            DatabaseService databaseService)
+        {
+            CameraGroups = cameraGroups;
+
+            _databaseService = databaseService;
+
+            CameraItems = new ObservableCollection<Camera>(
+                CameraGroups.SelectMany(g => g.Cameras));
+
+            InitializeComponent();
+
+            DataContext = this;
+
+            if (CameraGroups.Count > 0)
+                BuildingComboBox.SelectedIndex = 0;
+        }
+
+        // 카메라 선택
+        private void CameraGrid_SelectionChanged(
+            object sender,
+            SelectionChangedEventArgs e)
+        {
+            _selectedCamera = CameraGrid.SelectedItem as Camera;
+
+            if (_selectedCamera == null)
+                return;
+
+            CameraIdBox.Text = _selectedCamera.CameraId;
+            CameraNameBox.Text = _selectedCamera.Name;
+            IpAddressBox.Text = _selectedCamera.IpAddress;
+            RtspUrlBox.Text = _selectedCamera.RtspUrl;
+
+            BuildingComboBox.SelectedItem =
+                CameraGroups.FirstOrDefault(
+                    g => g.Cameras.Contains(_selectedCamera));
+        }
+
+        // 입력값 확인
+        private bool TryReadForm(
+            out string cameraId,
+            out string name,
+            out CameraGroup? group)
+        {
+            cameraId = CameraIdBox.Text.Trim();
+            name = CameraNameBox.Text.Trim();
+
+            group = BuildingComboBox.SelectedItem as CameraGroup;
+
+            if (string.IsNullOrWhiteSpace(cameraId))
+            {
+                MessageBox.Show("카메라 ID를 입력하세요.");
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                MessageBox.Show("카메라 이름을 입력하세요.");
+                return false;
+            }
+
+            if (group == null)
+            {
+                MessageBox.Show("설치 건물을 선택하세요.");
+                return false;
+            }
+
+            return true;
+        }
+
+        // 카메라 등록
+        private async void AddButton_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (!TryReadForm(
+                out string cameraId,
+                out string name,
+                out CameraGroup? group))
+                return;
+
+            // 중복 ID 확인
+            bool duplicate = CameraItems.Any(c =>
+                string.Equals(
+                    c.CameraId,
+                    cameraId,
+                    StringComparison.OrdinalIgnoreCase));
+
+            if (duplicate)
+            {
+                MessageBox.Show("이미 등록된 카메라 ID입니다.");
+                return;
+            }
+
+            Camera camera = new Camera
+            {
+                CameraId = cameraId,
+                Name = name,
+                Building = group!.Name,
+                IpAddress = IpAddressBox.Text.Trim(),
+                RtspUrl = RtspUrlBox.Text.Trim()
+            };
+
+            try
+            {
+                // 1. 데이터베이스에 먼저 저장
+                await _databaseService.SaveCameraAsync(camera);
+
+                // 2. 저장 성공 후 메모리에도 반영
+                group.Cameras.Add(camera);
+                CameraItems.Add(camera);
+
+                CameraGrid.SelectedItem = camera;
+
+                // ?.는 이벤트에 구독자가 존재할 때만 Invoke()를 실행하도록 해줌
+                /* 구독하는 방법은 다른 클래스에서 아래 코드 추가, += 이 구독한다는 의미, 현재 클래스의 인스턴스 생성이 필요한건 일반 property에 접근하는 방법과 똑같음
+                 * window.LogGenerated += message =>
+                 * {
+                 *     AddLog("INFO", message);
+                 * };
+                 */
+                LogGenerated?.Invoke(
+                    $"카메라 등록: {camera.DisplayName}");
+
+                MessageBox.Show("카메라가 등록되었습니다.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"카메라 등록 실패\n{ex.Message}");
+            }
+        }
+
+        // 카메라 수정
+        private async void UpdateButton_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_selectedCamera == null)
+            {
+                MessageBox.Show("수정할 카메라를 선택하세요.");
+                return;
+            }
+
+            if (!TryReadForm(
+                out string cameraId,
+                out string name,
+                out CameraGroup? group))
+                return;
+
+            bool duplicate = CameraItems.Any(c =>
+                !ReferenceEquals(c, _selectedCamera) &&
+                string.Equals(
+                    c.CameraId,
+                    cameraId,
+                    StringComparison.OrdinalIgnoreCase));
+
+            if (duplicate)
+            {
+                MessageBox.Show("이미 사용 중인 카메라 ID입니다.");
+                return;
+            }
+
+            // 기존 데이터는 DB 저장 성공 전까지 변경하지 않음
+            Camera updatedCamera = new Camera
+            {
+                CameraId = cameraId,
+                Name = name,
+                Building = group!.Name,
+                IpAddress = IpAddressBox.Text.Trim(),
+                RtspUrl = RtspUrlBox.Text.Trim()
+            };
+
+            string originalCameraId = _selectedCamera.CameraId;
+
+            try
+            {
+                // 1. DB 데이터 수정
+                await _databaseService.UpdateCameraAsync(
+                    originalCameraId,
+                    updatedCamera);
+
+                // 2. 건물 그룹이 바뀌었다면 이동
+                CameraGroup? oldGroup = CameraGroups.FirstOrDefault(
+                    g => g.Cameras.Contains(_selectedCamera));
+
+                if (oldGroup != group)
+                {
+                    oldGroup?.Cameras.Remove(_selectedCamera);
+                    group.Cameras.Add(_selectedCamera);
+                }
+
+                // 3. 메모리 데이터 갱신
+                _selectedCamera.CameraId = updatedCamera.CameraId;
+                _selectedCamera.Name = updatedCamera.Name;
+                _selectedCamera.Building = updatedCamera.Building;
+                _selectedCamera.IpAddress = updatedCamera.IpAddress;
+                _selectedCamera.RtspUrl = updatedCamera.RtspUrl;
+
+                CameraGrid.Items.Refresh();
+
+                LogGenerated?.Invoke(
+                    $"카메라 정보 수정: {_selectedCamera.DisplayName}");
+
+                MessageBox.Show("카메라 정보가 수정되었습니다.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"카메라 수정 실패\n{ex.Message}");
+            }
+        }
+
+
+        // 카메라 삭제
+        private async void DeleteButton_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_selectedCamera == null)
+            {
+                MessageBox.Show("삭제할 카메라를 선택하세요.");
+                return;
+            }
+
+            var result = MessageBox.Show(
+                $"{_selectedCamera.DisplayName} 카메라를 삭제하시겠습니까?",
+                "카메라 삭제",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (result != MessageBoxResult.Yes)
+                return;
+
+            Camera camera = _selectedCamera;
+
+            try
+            {
+                // 1. DB에서 삭제
+                await _databaseService.DeleteCameraAsync(
+                    camera.CameraId);
+
+                // 2. 화면 데이터에서도 삭제
+                CameraGroup? group = CameraGroups.FirstOrDefault(
+                    g => g.Cameras.Contains(camera));
+
+                group?.Cameras.Remove(camera);
+
+                CameraItems.Remove(camera);
+
+                _selectedCamera = null;
+
+                ResetForm();
+
+                LogGenerated?.Invoke(
+                    $"카메라 삭제: {camera.DisplayName}");
+
+                MessageBox.Show("카메라가 삭제되었습니다.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"카메라 삭제 실패\n{ex.Message}");
+            }
+        }
+
+
+        // 입력 필드 초기화
+        private void ResetForm()
+        {
+            CameraGrid.SelectedItem = null;
+
+            CameraIdBox.Clear();
+            CameraNameBox.Clear();
+            IpAddressBox.Clear();
+            RtspUrlBox.Clear();
+
+            if (CameraGroups.Count > 0)
+                BuildingComboBox.SelectedIndex = 0;
+        }
+    }
+}

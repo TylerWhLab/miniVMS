@@ -1,0 +1,497 @@
+﻿/* - PostgreSQL 접속
+- 테이블 생성
+- 카메라 정보 조회 및 저장
+- 카메라 수정 및 삭제
+- 이벤트 로그 저장 및 조회
+*/
+
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Npgsql;
+using VideoMonitor.Models;
+
+namespace VideoMonitor.Services
+{
+    public sealed class DatabaseService : IAsyncDisposable
+    {
+        private readonly NpgsqlDataSource _dataSource;
+
+        public DatabaseService(string connectionString)
+        {
+            _dataSource = NpgsqlDataSource.Create(connectionString);
+        }
+
+        // 데이터베이스 테이블 생성 및 초기화
+        public async Task InitializeAsync()
+        {
+            const string schema = """
+                CREATE TABLE IF NOT EXISTS camera_groups
+                (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL UNIQUE
+                );
+
+                CREATE TABLE IF NOT EXISTS cameras
+                (
+                    camera_id VARCHAR(50) PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL,
+                    group_id BIGINT NOT NULL
+                        REFERENCES camera_groups(id),
+                    ip_address VARCHAR(45) NOT NULL DEFAULT '',
+                    rtsp_url TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE TABLE IF NOT EXISTS event_logs
+                (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    level VARCHAR(20) NOT NULL,
+                    message TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_event_logs_occurred_at
+                ON event_logs(occurred_at DESC);
+
+                                
+                CREATE TABLE IF NOT EXISTS recordings
+                (
+                    recording_id BIGINT
+                        GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+
+                    camera_id VARCHAR(50) NOT NULL,
+
+                    file_path TEXT NOT NULL UNIQUE,
+
+                    started_at TIMESTAMPTZ NOT NULL,
+
+                    ended_at TIMESTAMPTZ,
+
+                    duration_seconds INTEGER,
+
+                    file_size_bytes BIGINT,
+
+                    status VARCHAR(20) NOT NULL DEFAULT 'RECORDING',
+
+                    error_message TEXT,
+
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+                    CONSTRAINT fk_recordings_camera
+                        FOREIGN KEY (camera_id)
+                        REFERENCES cameras(camera_id)
+                        ON DELETE RESTRICT,
+
+                    CONSTRAINT chk_recording_status
+                        CHECK (
+                            status IN (
+                                'RECORDING',
+                                'COMPLETED',
+                                'ERROR',
+                                'INTERRUPTED'
+                            )
+                        ),
+
+                    CONSTRAINT chk_recording_duration
+                        CHECK (
+                            duration_seconds IS NULL
+                            OR duration_seconds >= 0
+                        ),
+
+                    CONSTRAINT chk_recording_size
+                        CHECK (
+                            file_size_bytes IS NULL
+                            OR file_size_bytes >= 0
+                        ),
+
+                    CONSTRAINT chk_recording_time
+                        CHECK (
+                            ended_at IS NULL
+                            OR ended_at >= started_at
+                        )
+                );
+
+                -- 카메라별 녹화 검색
+                CREATE INDEX IF NOT EXISTS idx_recordings_camera
+                ON recordings(camera_id);
+
+                -- 날짜별 녹화 검색
+                CREATE INDEX IF NOT EXISTS idx_recordings_started_at
+                ON recordings(started_at);
+
+                -- 카메라 + 날짜 복합 검색
+                CREATE INDEX IF NOT EXISTS idx_recordings_camera_started
+                ON recordings(camera_id, started_at DESC);
+
+                -- 녹화 상태 검색
+                CREATE INDEX IF NOT EXISTS idx_recordings_status
+                ON recordings(status);
+                
+                """;
+
+            await using (var command = _dataSource.CreateCommand(schema))
+            {
+                await command.ExecuteNonQueryAsync();
+            }
+
+            // 기본 건물 그룹 등록
+            await EnsureCameraGroupAsync("건물 A");
+            await EnsureCameraGroupAsync("건물 B");
+
+            // 최초 실행 시 샘플 카메라 등록
+            await using var countCommand =
+                _dataSource.CreateCommand(
+                    "SELECT COUNT(*) FROM cameras");
+
+            long count = Convert.ToInt64(
+                await countCommand.ExecuteScalarAsync());
+
+            if (count == 0)
+            {
+                await SaveCameraAsync(new Camera
+                {
+                    CameraId = "CAM-01",
+                    Name = "정문",
+                    Building = "건물 A",
+                    IpAddress = "192.168.0.101",
+                    RtspUrl = "rtsp://192.168.0.101:554/stream1"
+                });
+
+                await SaveCameraAsync(new Camera
+                {
+                    CameraId = "CAM-02",
+                    Name = "후문",
+                    Building = "건물 A",
+                    IpAddress = "192.168.0.102",
+                    RtspUrl = "rtsp://192.168.0.102:554/stream1"
+                });
+
+                await SaveCameraAsync(new Camera
+                {
+                    CameraId = "CAM-03",
+                    Name = "주차장",
+                    Building = "건물 B",
+                    IpAddress = "192.168.0.103",
+                    RtspUrl = "rtsp://192.168.0.103:554/stream1"
+                });
+
+                await SaveCameraAsync(new Camera
+                {
+                    CameraId = "CAM-04",
+                    Name = "로비",
+                    Building = "건물 B",
+                    IpAddress = "192.168.0.104",
+                    RtspUrl = "rtsp://192.168.0.104:554/stream1"
+                });
+            }
+        }
+
+        // 카메라 그룹 존재 여부 확인 및 생성
+        private async Task EnsureCameraGroupAsync(string name)
+        {
+            await using var command = _dataSource.CreateCommand(
+                """
+                INSERT INTO camera_groups(name)
+                VALUES ($1)
+                ON CONFLICT (name) DO NOTHING
+                """);
+
+            command.Parameters.AddWithValue(name);
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // 카메라 등록
+        public async Task SaveCameraAsync(Camera camera)
+        {
+            await EnsureCameraGroupAsync(camera.Building);
+
+            const string sql = """
+                INSERT INTO cameras
+                (
+                    camera_id,
+                    name,
+                    group_id,
+                    ip_address,
+                    rtsp_url,
+                    updated_at
+                )
+                VALUES
+                (
+                    $1,
+                    $2,
+                    (SELECT id FROM camera_groups WHERE name = $3),
+                    $4,
+                    $5,
+                    NOW()
+                )
+                ON CONFLICT (camera_id)
+                DO UPDATE SET
+                    name = EXCLUDED.name,
+                    group_id = EXCLUDED.group_id,
+                    ip_address = EXCLUDED.ip_address,
+                    rtsp_url = EXCLUDED.rtsp_url,
+                    updated_at = NOW()
+                """;
+
+            await using var command = _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(camera.CameraId);
+            command.Parameters.AddWithValue(camera.Name);
+            command.Parameters.AddWithValue(camera.Building);
+            command.Parameters.AddWithValue(camera.IpAddress);
+            command.Parameters.AddWithValue(camera.RtspUrl);
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // 카메라 수정
+        public async Task UpdateCameraAsync(
+            string originalCameraId,
+            Camera camera)
+        {
+            await EnsureCameraGroupAsync(camera.Building);
+
+            const string sql = """
+                UPDATE cameras
+                SET
+                    camera_id = $1,
+                    name = $2,
+                    group_id =
+                        (SELECT id FROM camera_groups WHERE name = $3),
+                    ip_address = $4,
+                    rtsp_url = $5,
+                    updated_at = NOW()
+                WHERE camera_id = $6
+                """;
+
+            await using var command = _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(camera.CameraId);
+            command.Parameters.AddWithValue(camera.Name);
+            command.Parameters.AddWithValue(camera.Building);
+            command.Parameters.AddWithValue(camera.IpAddress);
+            command.Parameters.AddWithValue(camera.RtspUrl);
+            command.Parameters.AddWithValue(originalCameraId);
+
+            int affectedRows = await command.ExecuteNonQueryAsync();
+
+            if (affectedRows == 0)
+            {
+                throw new InvalidOperationException(
+                    "수정할 카메라를 데이터베이스에서 찾을 수 없습니다.");
+            }
+        }
+
+        // 카메라 삭제
+        public async Task DeleteCameraAsync(string cameraId)
+        {
+            const string sql = """
+                DELETE FROM cameras
+                WHERE camera_id = $1
+                """;
+
+            await using var command = _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(cameraId);
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // 카메라 목록 조회
+        public async Task<List<CameraGroup>> LoadCameraGroupsAsync()
+        {
+            var groups = new List<CameraGroup>();
+
+            var groupMap = new Dictionary<string, CameraGroup>(
+                StringComparer.OrdinalIgnoreCase);
+
+            const string groupSql = """
+                SELECT name
+                FROM camera_groups
+                ORDER BY name
+                """;
+
+            await using (var command = _dataSource.CreateCommand(groupSql))
+            await using (var reader = await command.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    string name = reader.GetString(0);
+
+                    var group = new CameraGroup(name);
+
+                    groups.Add(group);
+                    groupMap[name] = group;
+                }
+            }
+
+            const string cameraSql = """
+                SELECT
+                    c.camera_id,
+                    c.name,
+                    g.name,
+                    c.ip_address,
+                    c.rtsp_url
+                FROM cameras c
+                INNER JOIN camera_groups g
+                    ON c.group_id = g.id
+                ORDER BY c.camera_id
+                """;
+
+            await using (var command = _dataSource.CreateCommand(cameraSql))
+            await using (var reader = await command.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    string building = reader.GetString(2);
+
+                    if (!groupMap.TryGetValue(building, out var group))
+                    {
+                        group = new CameraGroup(building);
+                        groups.Add(group);
+                        groupMap[building] = group;
+                    }
+
+                    var camera = new Camera
+                    {
+                        CameraId = reader.GetString(0),
+                        Name = reader.GetString(1),
+                        Building = building,
+                        IpAddress = reader.GetString(3),
+                        RtspUrl = reader.GetString(4)
+                    };
+
+                    group.Cameras.Add(camera);
+                }
+            }
+
+            return groups;
+        }
+
+        // 이벤트 로그 저장
+        public async Task SaveEventLogAsync(
+            string level,
+            string message)
+        {
+            const string sql = """
+                INSERT INTO event_logs(level, message)
+                VALUES ($1, $2)
+                """;
+
+            await using var command = _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(level);
+            command.Parameters.AddWithValue(message);
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        // 최근 이벤트 로그 조회
+        public async Task<List<EventLogItem>> LoadRecentEventLogsAsync(
+            int limit = 100)
+        {
+            var logs = new List<EventLogItem>();
+
+            const string sql = """
+                SELECT occurred_at, level, message
+                FROM event_logs
+                ORDER BY id DESC
+                LIMIT $1
+                """;
+
+            await using var command = _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(limit);
+
+            await using var reader = await command.ExecuteReaderAsync();
+
+            while (await reader.ReadAsync())
+            {
+                logs.Add(new EventLogItem
+                {
+                    Time = reader.GetDateTime(0)
+                        .ToLocalTime()
+                        .ToString("yyyy-MM-dd HH:mm:ss"),
+
+                    Level = reader.GetString(1),
+
+                    Message = reader.GetString(2)
+                });
+            }
+
+            return logs;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            return _dataSource.DisposeAsync();
+        }
+
+
+        // 녹화 파일 1개에 대한 데이터를 DB에 insert(영상 파일은 별도로 파일 시스템에 저장)
+        public async Task<long> InsertRecordingAsync(
+            Recording recording)
+        {
+            const string sql = """
+        INSERT INTO recordings
+        (
+            camera_id,
+            file_path,
+            started_at,
+            ended_at,
+            duration_seconds,
+            file_size_bytes,
+            status,
+            error_message
+        )
+        VALUES
+        (
+            $1, $2, $3, $4, $5, $6, $7, $8
+        )
+        RETURNING recording_id;
+        """;
+
+            await using var command =
+                _dataSource.CreateCommand(sql);
+
+            command.Parameters.AddWithValue(
+                recording.CameraId);
+
+            command.Parameters.AddWithValue(
+                recording.FilePath);
+
+            command.Parameters.AddWithValue(
+                recording.StartedAt.ToUniversalTime());
+
+            command.Parameters.AddWithValue(
+                recording.EndedAt.ToUniversalTime());
+
+            command.Parameters.AddWithValue(
+                recording.DurationSeconds);
+
+            command.Parameters.AddWithValue(
+                recording.FileSizeBytes);
+
+            command.Parameters.AddWithValue(
+                recording.Status);
+
+            command.Parameters.AddWithValue(
+                recording.ErrorMessage ?? (object)DBNull.Value);
+
+            object? result =
+                await command.ExecuteScalarAsync();
+
+            if (result == null || result == DBNull.Value)
+            {
+                throw new InvalidOperationException(
+                    "녹화 이력 저장에 실패했습니다.");
+            }
+
+            return Convert.ToInt64(result);
+        }
+
+
+    }
+}
