@@ -18,7 +18,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="75"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="110"/>
+            <RowDefinition Height="155"/>
         </Grid.RowDefinitions>
 
         <!-- 검색 영역 -->
@@ -184,6 +184,7 @@
         </Grid>
 
         <!-- 재생 제어 -->
+        <!-- 24시간 녹화 타임라인 및 재생 제어 -->
         <Border Grid.Row="2"
                 Background="#111827"
                 BorderBrush="#263244"
@@ -193,31 +194,35 @@
                 Margin="0,10,0,0">
 
             <Grid>
-
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
+                <!-- 재생 버튼 -->
                 <StackPanel Grid.Row="0"
-                            Orientation="Horizontal"
-                            VerticalAlignment="Center">
+                            Orientation="Horizontal">
+
+                    <Button Content="이전 영상"
+                            Click="PreviousRecording_Click"
+                            Margin="0,0,6,0"/>
 
                     <Button Content="재생"
                             Click="PlaySelected_Click"
-                            Margin="0,0,8,0"/>
+                            Margin="0,0,6,0"/>
 
                     <Button Content="일시정지"
-                            Background="#475569"
-                            BorderBrush="#475569"
                             Click="PausePlayback_Click"
-                            Margin="0,0,8,0"/>
+                            Margin="0,0,6,0"/>
 
                     <Button Content="정지"
-                            Background="#991B1B"
-                            BorderBrush="#991B1B"
-                            Click="StopPlayback_Click"/>
+                            Click="StopPlayback_Click"
+                            Margin="0,0,6,0"/>
+
+                    <Button Content="다음 영상"
+                            Click="NextRecording_Click"/>
 
                     <TextBlock x:Name="PlaybackStatusText"
                                Text="재생 대기"
@@ -226,6 +231,87 @@
                                Margin="20,0,0,0"/>
 
                 </StackPanel>
+
+                <!-- 24시간 타임라인 -->
+                <Border Grid.Row="1"
+                        Background="#080E19"
+                        CornerRadius="4"
+                        Margin="0,12,0,0"
+                        Padding="4">
+
+                    <Canvas x:Name="TimelineCanvas"
+                            Height="34"
+                            Background="#080E19"
+                            MouseLeftButtonDown="TimelineCanvas_MouseLeftButtonDown"
+                            SizeChanged="TimelineCanvas_SizeChanged"/>
+
+                </Border>
+
+                <!-- 시간 눈금 -->
+                <Grid Grid.Row="2"
+                      Margin="0,4,0,0">
+
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Text="00:00"
+                               Foreground="#94A3B8"
+                               FontSize="10"/>
+
+                    <TextBlock Grid.Column="1"
+                               Text="06:00"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               HorizontalAlignment="Center"/>
+
+                    <TextBlock Grid.Column="2"
+                               Text="12:00"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               HorizontalAlignment="Center"/>
+
+                    <TextBlock Grid.Column="3"
+                               Text="18:00"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               HorizontalAlignment="Center"/>
+
+                    <TextBlock Grid.Column="4"
+                               Text="24:00"
+                               Foreground="#94A3B8"
+                               FontSize="10"
+                               HorizontalAlignment="Right"/>
+
+                </Grid>
+
+                <!-- 현재 재생 위치 -->
+                <Grid Grid.Row="3"
+                      Margin="0,10,0,0">
+
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock x:Name="CurrentTimeText"
+                               Text="00:00:00"
+                               Foreground="#60A5FA"
+                               FontSize="12"
+                               FontWeight="Bold"/>
+
+                    <TextBlock x:Name="TotalTimeText"
+                               Grid.Column="1"
+                               Text="24:00:00"
+                               Foreground="#94A3B8"
+                               FontSize="12"
+                               HorizontalAlignment="Right"/>
+
+                </Grid>
 
                 <!-- 타임라인 -->
                 <Slider x:Name="PlaybackPositionSlider"
@@ -237,24 +323,7 @@
                         ValueChanged="PlaybackPositionSlider_ValueChanged"
                         Margin="0,8,0,0"/>
 
-                <Grid Grid.Row="2">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
 
-                    <TextBlock x:Name="CurrentTimeText"
-                               Text="00:00:00"
-                               Foreground="#94A3B8"
-                               FontSize="11"/>
-
-                    <TextBlock x:Name="TotalTimeText"
-                               Grid.Column="1"
-                               Text="00:00:00"
-                               Foreground="#94A3B8"
-                               FontSize="11"
-                               HorizontalAlignment="Right"/>
-                </Grid>
 
             </Grid>
         </Border>
