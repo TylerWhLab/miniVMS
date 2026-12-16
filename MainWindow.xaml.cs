@@ -70,6 +70,11 @@ namespace VideoMonitor
         // 녹화 서비스
         private RecordingManager? _recordingManager;
 
+        private const string RecordingStoragePath =
+                                @"C:\VideoMonitor\Recordings";
+
+        private StorageWindow? _storageWindow;
+
         public MainWindow()
         {
             InitializeComponent();
@@ -80,6 +85,38 @@ namespace VideoMonitor
             Closed += MainWindow_Closed;
 
             PreviewKeyDown += MainWindow_PreviewKeyDown; // 전체 화면
+        }
+
+        // 저장소 관리 버튼 클릭 
+        private void StorageManagement_Click(
+            object sender,
+            RoutedEventArgs e)
+        {
+            if (_storageWindow != null) // _storageWindow -> 화면 중복 생성 방지
+            {
+                if (_storageWindow.WindowState ==
+                    WindowState.Minimized)
+                {
+                    _storageWindow.WindowState =
+                        WindowState.Normal;
+                }
+
+                _storageWindow.Activate();
+                return;
+            }
+
+            _storageWindow =
+                new StorageWindow(RecordingStoragePath)
+                {
+                    Owner = this
+                };
+
+            _storageWindow.Closed += (_, _) =>
+            {
+                _storageWindow = null;
+            };
+
+            _storageWindow.Show(); // 저장소 관리 창을 열어 놓은 상태에서도 실시간 영상 관제와 녹화 조작이 가능 // ShowDialog()는 불가능
         }
 
         // 전체 화면 전환 메서드

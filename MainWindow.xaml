@@ -67,6 +67,12 @@
                                FontWeight="Bold"/>
                 </Border>
 
+                <Button Content="저장소 관리"
+        Width="110"
+        Height="32"
+        Margin="5,0,0,0"
+        Click="StorageManagement_Click"/>
+
                 <Button Content="녹화 검색 / 재생"
         Background="#1D4ED8"
         BorderBrush="#1D4ED8"
