@@ -12,12 +12,39 @@ namespace VideoMonitor
 
         private bool _isRefreshing;
 
-        public StorageWindow(string recordingPath)
+        private readonly RecordingIntegrityService? _integrityService;
+        private RecordingIntegrityWindow? _integrityWindow;
+
+        public StorageWindow(string recordingPath, DatabaseService? databaseService)
         {
             InitializeComponent();
 
             _storageService =
                 new StorageManagementService(recordingPath);
+
+            if (databaseService != null)
+                _integrityService = new RecordingIntegrityService(databaseService, recordingPath);
+            else
+                IntegrityButton.IsEnabled = false;
+        }
+
+        private void IntegrityButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_integrityService == null)
+                return;
+
+            if (_integrityWindow != null)
+            {
+                if (_integrityWindow.WindowState == WindowState.Minimized)
+                    _integrityWindow.WindowState = WindowState.Normal;
+
+                _integrityWindow.Activate();
+                return;
+            }
+
+            _integrityWindow = new RecordingIntegrityWindow(_integrityService) { Owner = this };
+            _integrityWindow.Closed += (_, _) => _integrityWindow = null;
+            _integrityWindow.Show();
         }
 
         private async void Window_Loaded(

@@ -1,0 +1,61 @@
+<Window x:Class="VideoMonitor.RecordingIntegrityWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="녹화 데이터 무결성 검사" Width="1120" Height="660"
+        MinWidth="850" MinHeight="450" WindowStartupLocation="CenterOwner"
+        Background="#181B20" Foreground="#E5E7EB"
+        Loaded="RunCheck" Closed="Window_Closed">
+    <Window.Resources>
+        <Style TargetType="DataGrid">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="Background" Value="#181B20"/>
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="RowBackground" Value="#272B33"/>
+            <Setter Property="AlternatingRowBackground" Value="#20242B"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="GridLinesVisibility" Value="None"/>
+            <Setter Property="RowHeight" Value="28"/>
+        </Style>
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#343943"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="5,7"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="24">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,18">
+            <Button x:Name="CheckButton" DockPanel.Dock="Right" Width="100"
+                    Background="#343943" Foreground="White" Click="RunCheck"
+                    Content="다시 검사"/>
+            <CheckBox x:Name="IssuesOnly" DockPanel.Dock="Right" VerticalAlignment="Center"
+                      Foreground="White" Margin="16,0" Content="이상 항목만 표시"
+                      Click="Filter_Click"/>
+            <TextBlock Text="녹화 데이터 무결성 검사" FontSize="24" FontWeight="Bold"/>
+        </DockPanel>
+        <DataGrid x:Name="SummaryGrid" DockPanel.Dock="Top" Margin="0,0,0,16"
+                  ColumnWidth="*" CanUserSortColumns="False">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="NORMAL" Binding="{Binding NORMAL}"/>
+                <DataGridTextColumn Header="MISSING" Binding="{Binding MISSING}"/>
+                <DataGridTextColumn Header="ORPHAN" Binding="{Binding ORPHAN}"/>
+                <DataGridTextColumn Header="SIZE_MISMATCH" Binding="{Binding SIZE_MISMATCH}" Width="1.4*"/>
+                <DataGridTextColumn Header="EMPTY" Binding="{Binding EMPTY}"/>
+                <DataGridTextColumn Header="ERROR" Binding="{Binding ERROR}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" Margin="0,12,0,0"
+                   TextWrapping="Wrap" Foreground="#9CA3AF"/>
+        <DataGrid x:Name="ResultsGrid">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="상태" Binding="{Binding Status}" Width="130"/>
+                <DataGridTextColumn Header="카메라" Binding="{Binding CameraId}" Width="94"/>
+                <DataGridTextColumn Header="DB (B)" Binding="{Binding DatabaseBytes, StringFormat=N0}" Width="115"/>
+                <DataGridTextColumn Header="실제 (B)" Binding="{Binding ActualBytes, StringFormat=N0}" Width="115"/>
+                <DataGridTextColumn Header="파일 경로" Binding="{Binding FilePath}" Width="SizeToCells" MinWidth="220"/>
+                <DataGridTextColumn Header="상세" Binding="{Binding Detail}" Width="SizeToCells" MinWidth="120"/>
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

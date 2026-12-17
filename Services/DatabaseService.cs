@@ -430,6 +430,31 @@ namespace VideoMonitor.Services
         }
 
 
+        // 미완료 파일도 미등록으로 오인하지 않도록 전체 경로 조회
+        internal async Task<List<RecordingIntegrityRow>> GetIntegrityRowsAsync(
+            System.Threading.CancellationToken token)
+        {
+            const string sql = """
+                SELECT camera_id, file_path, file_size_bytes, status
+                FROM recordings;
+                """;
+
+            var rows = new List<RecordingIntegrityRow>();
+            await using var command = _dataSource.CreateCommand(sql);
+            await using var reader = await command.ExecuteReaderAsync(token);
+
+            while (await reader.ReadAsync(token))
+            {
+                rows.Add(new RecordingIntegrityRow(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                    reader.GetString(3)));
+            }
+
+            return rows;
+        }
+
         // 녹화 파일 1개에 대한 데이터를 DB에 insert(영상 파일은 별도로 파일 시스템에 저장)
         public async Task<long> InsertRecordingAsync(
             Recording recording)

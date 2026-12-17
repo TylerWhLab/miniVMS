@@ -1,0 +1,133 @@
+using System.IO;
+using System.Security;
+using System.Threading;
+using VideoMonitor.Models;
+using static VideoMonitor.Models.IntegrityStatus;
+
+namespace VideoMonitor.Services
+{
+    internal sealed class RecordingIntegrityService(
+        DatabaseService databaseService, string recordingPath)
+    {
+        public Task<RecordingIntegrityResult> CheckAsync(CancellationToken token)
+        {
+            return Task.Run(async () =>
+            {
+                // 검사 도중 생성된 세그먼트도 다음 검사까지 보류한다.
+                var cutoff = DateTime.UtcNow.AddMinutes(-2);
+                var rows = await databaseService.GetIntegrityRowsAsync(token);
+                return Scan(recordingPath, rows, cutoff, token);
+            }, token);
+        }
+
+        internal static RecordingIntegrityResult Scan(
+            string root, IEnumerable<RecordingIntegrityRow> rows,
+            DateTime cutoff, CancellationToken token)
+        {
+            var result = new RecordingIntegrityResult();
+            var registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var row in rows)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    string path = Path.GetFullPath(row.FilePath);
+                    registered.Add(path);
+                    if (row.Status != "COMPLETED")
+                    {
+                        result.Skipped++;
+                        continue;
+                    }
+
+                    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    long size = RandomAccess.GetLength(file);
+                    var status = size == 0 ? EMPTY :
+                        row.FileSizeBytes == null ? ERROR :
+                        size != row.FileSizeBytes ? SIZE_MISMATCH : NORMAL;
+
+                    result.Add(new(status, path, row.CameraId, row.FileSizeBytes, size,
+                        status == ERROR ? "DB 파일 크기 정보 없음" : null));
+                }
+                catch (Exception ex) when (IsFileError(ex))
+                {
+                    var status = ex is FileNotFoundException or DirectoryNotFoundException
+                        ? MISSING : ERROR;
+                    result.Add(new(status, row.FilePath, row.CameraId,
+                        row.FileSizeBytes, Detail: ex.Message));
+                }
+            }
+
+            var directories = new Stack<string>();
+            directories.Push(Path.GetFullPath(root));
+            while (directories.TryPop(out string? directory))
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        try
+                        {
+                            if (entry is DirectoryInfo)
+                            {
+                                // 연결 지점을 따라 저장소 밖으로 나가거나 순환하지 않는다.
+                                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                                    result.Add(new(ERROR, entry.FullName, Detail: "연결 디렉터리 검사 제외"));
+                                else
+                                    directories.Push(entry.FullName);
+                            }
+                            else if (entry.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                                && !registered.Contains(entry.FullName))
+                            {
+                                CheckUnregistered(entry, cutoff, result);
+                            }
+                        }
+                        catch (Exception ex) when (IsFileError(ex))
+                        {
+                            result.Add(new(ERROR, entry.FullName, Detail: ex.Message));
+                        }
+                    }
+                }
+                catch (Exception ex) when (IsFileError(ex))
+                {
+                    result.Add(new(ERROR, directory, Detail: ex.Message));
+                }
+            }
+
+            return result;
+        }
+
+        private static void CheckUnregistered(
+            FileSystemInfo entry, DateTime cutoff, RecordingIntegrityResult result)
+        {
+            if (entry.CreationTimeUtc >= cutoff || entry.LastWriteTimeUtc >= cutoff)
+            {
+                result.Skipped++;
+                return;
+            }
+
+            // 읽기 자체가 거부되면 ERROR. 쓰기 핸들만 충돌하면 녹화 중일 수 있다.
+            using var readable = File.OpenHandle(entry.FullName, FileMode.Open,
+                FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            try
+            {
+                using var stable = File.OpenHandle(entry.FullName, FileMode.Open,
+                    FileAccess.Read, FileShare.Read | FileShare.Delete);
+                long size = RandomAccess.GetLength(stable);
+                result.Add(new(size == 0 ? EMPTY : ORPHAN, entry.FullName,
+                    ActualBytes: size, Detail: "DB 미등록"));
+            }
+            catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
+            {
+                result.Skipped++;
+            }
+        }
+
+        private static bool IsFileError(Exception ex) =>
+            ex is IOException or UnauthorizedAccessException or SecurityException
+                or ArgumentException or NotSupportedException;
+    }
+}
