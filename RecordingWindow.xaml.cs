@@ -35,6 +35,7 @@ namespace VideoMonitor
 
         // 현재 재생 중인 녹화 정보
         private Recording? _currentRecording;
+        internal string? CurrentPlaybackPath => _currentRecording?.FilePath;
 
         // 프로그램에 의해 Slider가 변경되는지 구분
         private bool _isUpdatingSlider;

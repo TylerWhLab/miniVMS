@@ -26,6 +26,16 @@ namespace VideoMonitor.Services
         public async Task InitializeAsync()
         {
             const string schema = """
+                CREATE TABLE IF NOT EXISTS recording_retention_policy
+                (
+                    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+                    age_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    days INTEGER NOT NULL DEFAULT 30 CHECK (days IN (7,15,30,60,90)),
+                    space_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    minimum_gb BIGINT NOT NULL DEFAULT 20 CHECK (minimum_gb BETWEEN 1 AND 8589934591),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+
                 CREATE TABLE IF NOT EXISTS camera_groups
                 (
                     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -424,6 +434,44 @@ namespace VideoMonitor.Services
             return logs;
         }
 
+        internal async Task<RecordingRetentionPolicy> LoadRetentionPolicyAsync()
+        {
+            await using var command = _dataSource.CreateCommand("""
+                SELECT age_enabled, days, space_enabled, minimum_gb, updated_at
+                FROM recording_retention_policy WHERE singleton;
+                """);
+            await using var reader = await command.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return new();
+
+            var policy = new RecordingRetentionPolicy(reader.GetBoolean(0), reader.GetInt32(1),
+                reader.GetBoolean(2), reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4));
+            policy.Validate();
+            return policy;
+        }
+
+        internal async Task<DateTimeOffset> SaveRetentionPolicyAsync(RecordingRetentionPolicy policy)
+        {
+            policy.Validate();
+            await using var command = _dataSource.CreateCommand("""
+                INSERT INTO recording_retention_policy (age_enabled, days, space_enabled, minimum_gb)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (singleton) DO UPDATE SET
+                    age_enabled = EXCLUDED.age_enabled, days = EXCLUDED.days,
+                    space_enabled = EXCLUDED.space_enabled, minimum_gb = EXCLUDED.minimum_gb,
+                    updated_at = CURRENT_TIMESTAMP
+                RETURNING updated_at;
+                """);
+            command.Parameters.AddWithValue(policy.AgeEnabled);
+            command.Parameters.AddWithValue(policy.Days);
+            command.Parameters.AddWithValue(policy.SpaceEnabled);
+            command.Parameters.AddWithValue(policy.MinimumGb);
+            await using var reader = await command.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                throw new InvalidOperationException("정책 저장 결과가 없습니다.");
+            return reader.GetFieldValue<DateTimeOffset>(0);
+        }
+
         public ValueTask DisposeAsync()
         {
             return _dataSource.DisposeAsync();
@@ -435,7 +483,7 @@ namespace VideoMonitor.Services
             System.Threading.CancellationToken token)
         {
             const string sql = """
-                SELECT camera_id, file_path, file_size_bytes, status
+                SELECT camera_id, file_path, file_size_bytes, status, recording_id, started_at, ended_at
                 FROM recordings;
                 """;
 
@@ -449,7 +497,9 @@ namespace VideoMonitor.Services
                     reader.GetString(0),
                     reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetInt64(2),
-                    reader.GetString(3)));
+                    reader.GetString(3), reader.GetInt64(4),
+                    reader.GetFieldValue<DateTimeOffset>(5),
+                    reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)));
             }
 
             return rows;

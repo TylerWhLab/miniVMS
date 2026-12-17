@@ -11,6 +11,26 @@ namespace VideoMonitor
         private readonly StorageManagementService _storageService;
 
         private bool _isRefreshing;
+        private readonly DatabaseService? _database;
+        private RecordingRetentionWindow? _retentionWindow;
+
+        private void RetentionButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_database == null)
+                return;
+
+            if (_retentionWindow == null)
+            {
+                _retentionWindow = new RecordingRetentionWindow(_database, _storageService) { Owner = this };
+                _retentionWindow.Closed += (_, _) => _retentionWindow = null;
+                _retentionWindow.Show();
+                return;
+            }
+
+            if (_retentionWindow.WindowState == WindowState.Minimized)
+                _retentionWindow.WindowState = WindowState.Normal;
+            _retentionWindow.Activate();
+        }
 
         private readonly RecordingIntegrityService? _integrityService;
         private RecordingIntegrityWindow? _integrityWindow;
@@ -18,6 +38,8 @@ namespace VideoMonitor
         public StorageWindow(string recordingPath, DatabaseService? databaseService)
         {
             InitializeComponent();
+            _database = databaseService;
+            RetentionButton.IsEnabled = databaseService != null;
 
             _storageService =
                 new StorageManagementService(recordingPath);
@@ -145,7 +167,7 @@ namespace VideoMonitor
             }
         }
 
-        private static string FormatBytes(long bytes)
+        internal static string FormatBytes(long bytes)
         {
             string[] units =
             {
