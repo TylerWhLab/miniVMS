@@ -70,8 +70,9 @@ namespace VideoMonitor
         // 녹화 서비스
         private RecordingManager? _recordingManager;
 
-        private const string RecordingStoragePath =
-                                @"C:\VideoMonitor\Recordings";
+        private readonly string _recordingStoragePath =
+            Environment.GetEnvironmentVariable("VIDEOMONITOR_RECORDINGS")
+            ?? @"C:\VideoMonitor\Recordings";
 
         private StorageWindow? _storageWindow;
 
@@ -106,7 +107,7 @@ namespace VideoMonitor
             }
 
             _storageWindow =
-                new StorageWindow(RecordingStoragePath)
+                new StorageWindow(_recordingStoragePath, _databaseService)
                 {
                     Owner = this
                 };
@@ -564,14 +565,9 @@ namespace VideoMonitor
                     "VIDEOMONITOR_FFMPEG")
                 ?? @"C:\VideoMonitor\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe";
 
-            string recordingRoot =
-                Environment.GetEnvironmentVariable(
-                    "VIDEOMONITOR_RECORDINGS")
-                ?? @"C:\VideoMonitor\Recordings";
-
             _recordingManager = new RecordingManager(
                 ffmpegPath,
-                recordingRoot,
+                _recordingStoragePath,
                 segmentSeconds: 30);
 
             // 녹화 파일 DB 저장 이벤트

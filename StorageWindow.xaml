@@ -125,6 +125,16 @@
                         Foreground="White"
                         Click="RefreshButton_Click"/>
 
+                <Button x:Name="IntegrityButton"
+                        Content="무결성 검사"
+                        DockPanel.Dock="Right"
+                        Width="110"
+                        Height="32"
+                        Margin="0,0,10,0"
+                        Background="#343943"
+                        Foreground="White"
+                        Click="IntegrityButton_Click"/>
+
                 <TextBlock x:Name="StatusText"
                            Text="조회 대기 중"
                            Foreground="#9CA3AF"
