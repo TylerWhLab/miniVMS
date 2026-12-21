@@ -33,6 +33,21 @@ namespace VideoMonitor
         // 재생 위치 업데이트 타이머
         private readonly DispatcherTimer _positionTimer;
 
+        private Microsoft.Win32.SafeHandles.SafeFileHandle? _playbackHandle;
+        private int _searchVersion;
+
+        internal void InvalidateDeleted(ISet<long> ids)
+        {
+            _searchVersion++;
+            foreach (var item in RecordingItems.Where(r => ids.Contains(r.RecordingId)).ToList())
+                RecordingItems.Remove(item);
+            _timelineRecordings.RemoveAll(r => ids.Contains(r.RecordingId));
+            if (_currentRecording != null)
+                _currentRecordingIndex = _timelineRecordings.IndexOf(_currentRecording);
+            SearchResultText.Text = $"삭제 작업 후 {RecordingItems.Count}건 · 필요 시 다시 검색하세요.";
+            RenderTimeline();
+        }
+
         // 현재 재생 중인 녹화 정보
         private Recording? _currentRecording;
         internal string? CurrentPlaybackPath => _currentRecording?.FilePath;
@@ -177,6 +192,7 @@ namespace VideoMonitor
                 DateTimeOffset toExclusive =
                     GetLocalDayBoundary(endDate.AddDays(1));
 
+                int version = ++_searchVersion;
                 var results =
                     await _databaseService.SearchRecordingsAsync(
                         camera.CameraId,
@@ -184,6 +200,8 @@ namespace VideoMonitor
                         toExclusive);
 
                 
+                if (version != _searchVersion || _isDisposed)
+                    return;
                 _timelineDate = startDate.Date;
 
                 // 시간순으로 정렬된 타임라인 재생 데이터
@@ -242,9 +260,24 @@ namespace VideoMonitor
 
             try
             {
-                _positionTimer.Stop();
-
-                _player.Stop();
+                var nextHandle = RecordingService.OpenPlayback(recording.FilePath);
+                if (nextHandle == null)
+                {
+                    PlaybackStatusText.Text = "삭제 처리 중인 파일입니다.";
+                    return;
+                }
+                try
+                {
+                    _positionTimer.Stop();
+                    _player.Stop();
+                }
+                catch
+                {
+                    nextHandle.Dispose();
+                    throw;
+                }
+                _playbackHandle?.Dispose();
+                _playbackHandle = nextHandle;
 
                 _currentRecordingIndex = index;
                 _currentRecording = recording;
@@ -644,6 +677,8 @@ namespace VideoMonitor
             _isUpdatingSlider = false;
 
             _currentRecording = null;
+            _playbackHandle?.Dispose();
+            _playbackHandle = null;
 
             CurrentTimeText.Text = "00:00:00";
 
@@ -860,6 +895,7 @@ namespace VideoMonitor
             _player.EncounteredError -= Player_EncounteredError;
 
             _player.Dispose();
+            _playbackHandle?.Dispose();
 
             // 공유 LibVLC 엔진은 여기서 Dispose 하지 않음
         }

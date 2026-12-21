@@ -11,6 +11,15 @@ namespace VideoMonitor
         private readonly StorageManagementService _storageService;
 
         private bool _isRefreshing;
+        private bool _refreshPending;
+        internal bool IsDeleting => _retentionWindow?.IsDeleting == true;
+
+        internal Task RefreshAfterDeletionAsync()
+        {
+            if (_isRefreshing)
+                _refreshPending = true;
+            return RefreshStorageInfoAsync();
+        }
         private readonly DatabaseService? _database;
         private RecordingRetentionWindow? _retentionWindow;
 
@@ -38,6 +47,11 @@ namespace VideoMonitor
         public StorageWindow(string recordingPath, DatabaseService? databaseService)
         {
             InitializeComponent();
+            Closing += (_, e) =>
+            {
+                if (IsDeleting)
+                    e.Cancel = true;
+            };
             _database = databaseService;
             RetentionButton.IsEnabled = databaseService != null;
 
@@ -163,6 +177,11 @@ namespace VideoMonitor
             finally
             {
                 _isRefreshing = false;
+                if (_refreshPending)
+                {
+                    _refreshPending = false;
+                    await RefreshStorageInfoAsync();
+                }
                 RefreshButton.IsEnabled = true;
             }
         }

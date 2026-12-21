@@ -17,6 +17,37 @@ namespace VideoMonitor.Services
         private readonly string _recordingRoot;
         private readonly int _segmentSeconds;
 
+        // FFmpeg는 세션 접두사로 다음 세그먼트를 직접 연다. 삭제 예약과 세션 할당을 직렬화한다.
+        private static readonly HashSet<string> ActiveSessions = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, string> ReservedSessions = new(StringComparer.OrdinalIgnoreCase);
+
+        internal static bool ReserveDeletion(string path)
+        {
+            string prefix = Path.GetFileName(path).Split('_')[0];
+            lock (ActiveSessions)
+                return !ActiveSessions.Contains(prefix) && ReservedSessions.TryAdd(prefix, path);
+        }
+
+        internal static Microsoft.Win32.SafeHandles.SafeFileHandle? OpenPlayback(string path)
+        {
+            lock (ActiveSessions)
+            {
+                string prefix = Path.GetFileName(path).Split('_')[0];
+                if (ReservedSessions.TryGetValue(prefix, out var reserved) &&
+                    string.Equals(reserved, path, StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                // 예약보다 먼저 시작한 재생은 일시 정지 중에도 핸들로 보호한다.
+                return File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+        }
+
+        internal static void ReleaseDeletion(string path)
+        {
+            lock (ActiveSessions)
+                ReservedSessions.Remove(Path.GetFileName(path).Split('_')[0]);
+        }
+
         private Process? _process;
 
         private string? _cameraId;
@@ -130,8 +161,12 @@ namespace VideoMonitor.Services
 
             Directory.CreateDirectory(_outputDirectory);
 
-            string sessionId =
-                Guid.NewGuid().ToString("N")[..8];
+            string sessionId;
+            lock (ActiveSessions)
+            {
+                do { sessionId = Guid.NewGuid().ToString("N")[..8]; }
+                while (ReservedSessions.ContainsKey(sessionId) || !ActiveSessions.Add(sessionId));
+            }
 
             _sessionListPath = Path.Combine(
                 _outputDirectory,
@@ -227,6 +262,14 @@ namespace VideoMonitor.Services
                 }
             };
 
+            void ReleaseSession()
+            {
+                lock (ActiveSessions)
+                    ActiveSessions.Remove(sessionId);
+            }
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) => ReleaseSession();
+            bool started = false;
             try
             {
                 if (!process.Start())
@@ -235,6 +278,7 @@ namespace VideoMonitor.Services
                         "FFmpeg 프로세스를 시작하지 못했습니다.");
                 }
 
+                started = true;
                 process.BeginErrorReadLine();
 
                 _process = process;
@@ -251,6 +295,7 @@ namespace VideoMonitor.Services
             }
             catch
             {
+                if (!started) ReleaseSession();
                 process.Dispose();
                 _process = null;
                 _cameraId = null;

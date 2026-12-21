@@ -60,18 +60,25 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
                 Skip("DB 미등록 또는 녹화 중");
         }
 
+        var stamps = new Dictionary<long, string>();
         var eligible = new List<RecordingIntegrityRow>();
         foreach (var (path, row) in registered)
         {
             token.ThrowIfCancellationRequested();
-            if (duplicates.Contains(path) || duplicateIds.Contains(row.RecordingId))
+            if (row.Status == "DELETED")
+                continue;
+            if (row.RecordingId <= 0 || duplicates.Contains(path) || duplicateIds.Contains(row.RecordingId))
                 Skip("중복 경로 또는 ID");
-            else if (row.Status != "COMPLETED" || row.EndedAt == null)
+            else if (row.Status != "COMPLETED" || row.EndedAt == null ||
+                     row.EndedAt <= row.StartedAt || row.EndedAt > DateTimeOffset.UtcNow)
                 Skip("미완료 또는 종료 시각 없음");
-            else if (ValidateFile(root, row, path) is string reason)
+            else if (ValidateFile(root, row, path, out var stamp) is string reason)
                 Skip(reason);
             else
+            {
+                stamps[row.RecordingId] = stamp;
                 eligible.Add(row with { FilePath = path });
+            }
         }
 
         var ordered = eligible.OrderBy(r => r.EndedAt).ThenBy(r => r.RecordingId).ToList();
@@ -83,12 +90,13 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             Skip("재생 중 또는 일시 정지");
             return true;
         });
-        return SelectCandidates(ordered, policy, storage.GetFreeBytes(), DateTimeOffset.UtcNow, exclusions, token);
+        return SelectCandidates(ordered, policy, storage.GetFreeBytes(), DateTimeOffset.UtcNow, exclusions, token, stamps);
     }
 
     internal static RecordingRetentionResult SelectCandidates(List<RecordingIntegrityRow> ordered,
         RecordingRetentionPolicy policy, long free, DateTimeOffset now,
-        Dictionary<string, int> exclusions, CancellationToken token)
+        Dictionary<string, int> exclusions, CancellationToken token,
+        Dictionary<long, string>? stamps = null)
     {
         long minimum = checked(policy.MinimumGb * RecordingRetentionPolicy.Gb);
         long recovered = 0;
@@ -110,12 +118,13 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             long size = row.FileSizeBytes!.Value;
             recovered = checked(recovered + size);
             candidates.Add(new(row.RecordingId, row.CameraId, row.FilePath,
-                row.StartedAt.ToLocalTime(), end.ToLocalTime(), size, reason, (now - end).Days));
+                row.StartedAt.ToLocalTime(), end.ToLocalTime(), size, reason, (now - end).Days)
+                { Stamp = stamps?.GetValueOrDefault(row.RecordingId) });
         }
         return new(now.ToLocalTime(), free, minimum, recovered, candidates, exclusions);
     }
 
-    private static string NormalizePath(string root, string input)
+    internal static string NormalizePath(string root, string input)
     {
         string path = Path.GetFullPath(input);
         // Windows 8.3 별칭도 일반 경로와 같은 참조로 집계한다.
@@ -131,14 +140,15 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
         return path;
     }
 
-    private static bool IsInside(string root, string path)
+    internal static bool IsInside(string root, string path)
     {
         string relative = Path.GetRelativePath(root, path);
         return !Path.IsPathRooted(relative) && relative.Split('\\')[0] != ".." && !relative.Contains(':');
     }
 
-    internal static string? ValidateFile(string root, RecordingIntegrityRow row, string path)
+    internal static string? ValidateFile(string root, RecordingIntegrityRow row, string path, out string stamp)
     {
+        stamp = "";
         try
         {
             if (!Path.IsPathFullyQualified(row.FilePath) || row.FilePath.Split('/', '\\').Contains("..")
@@ -151,14 +161,7 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             CheckLinks(path);
             // FFmpeg가 쓰기 핸들을 유지하는 동안 공유 위반으로 열리지 않는다.
             using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (!GetFileInformationByHandle(handle, out var info) || info.Links != 1)
-                return "다중 하드 링크 또는 파일 정보 확인 실패";
-
-            var actual = new StringBuilder(path.Length + 5);
-            uint length = GetFinalPathNameByHandle(handle, actual, (uint)actual.Capacity, 0);
-            if (length == 0 || length >= actual.Capacity || !Paths.Equals(actual.ToString(), @"\\?\" + path))
-                return "실제 경로 불일치 또는 확인 실패";
-
+            stamp = ReadStamp(handle, path);
             return CheckSize(RandomAccess.GetLength(handle), row.FileSizeBytes) switch
             {
                 IntegrityStatus.NORMAL => null,
@@ -176,6 +179,49 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
         }
         catch (Exception ex) when (IsFileError(ex)) { return "접근 오류 또는 연결 경로"; }
     }
+
+    internal static bool IsPlainDirectory(SafeFileHandle handle) =>
+        GetFileInformationByHandle(handle, out var info) &&
+        ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) ==
+            FileAttributes.Directory;
+
+    internal static string ReadStamp(SafeFileHandle handle, string path)
+    {
+        if (!GetFileInformationByHandle(handle, out var info) || info.Links != 1 ||
+            (info.Attributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+            !GetFileInformationByHandleEx(handle, 0, out var basic, (uint)Marshal.SizeOf<BasicInfo>()))
+            throw new IOException("파일 정보 확인 실패 또는 연결 파일");
+
+        if (!Paths.Equals(FinalPath(handle), @"\\?\" + path))
+            throw new IOException("실제 경로 불일치 또는 확인 실패");
+
+        return $"{info.Volume:X8}-{info.IndexHigh:X8}{info.IndexLow:X8}-{basic.Created:X}-{basic.Written:X}-{basic.Changed:X}";
+    }
+
+    internal static string FinalPath(SafeFileHandle handle)
+    {
+        var actual = new StringBuilder(512);
+        uint length = GetFinalPathNameByHandle(handle, actual, (uint)actual.Capacity, 0);
+        if (length >= actual.Capacity && length <= 32768)
+        {
+            actual.EnsureCapacity((int)length);
+            length = GetFinalPathNameByHandle(handle, actual, (uint)actual.Capacity, 0);
+        }
+        if (length == 0 || length >= actual.Capacity)
+            throw new IOException("실제 경로 확인 실패");
+        return actual.ToString();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicInfo
+    {
+        public long Created, Accessed, Written, Changed;
+        public uint Attributes;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int type,
+        out BasicInfo info, uint size);
 
     private static void CheckLinks(string path)
     {

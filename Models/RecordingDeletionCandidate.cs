@@ -7,5 +7,7 @@ internal sealed record RecordingDeletionCandidate(
     DateTimeOffset StartedAt, DateTimeOffset EndedAt, long FileSizeBytes,
     RetentionReason RetentionReason, int AgeDays)
 {
+    public bool IsSelected { get; set; }
+    internal string? Stamp { get; init; }
     public string FileName => System.IO.Path.GetFileName(FilePath);
 }

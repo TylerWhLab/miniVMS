@@ -122,6 +122,27 @@ namespace VideoMonitor.Services
                         )
                 );
 
+                -- 기존 이력과 녹화 오류 정보를 유지하는 삭제 상태 마이그레이션
+                ALTER TABLE recordings
+                    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS deletion_reason TEXT,
+                    ADD COLUMN IF NOT EXISTS deletion_error TEXT,
+                    ADD COLUMN IF NOT EXISTS deletion_stamp TEXT;
+
+                DO $migration$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint
+                        WHERE conrelid = 'recordings'::regclass AND conname = 'chk_recording_status'
+                          AND pg_get_constraintdef(oid) LIKE '%DELETE_FAILED%'
+                    ) THEN
+                        ALTER TABLE recordings DROP CONSTRAINT IF EXISTS chk_recording_status;
+                        ALTER TABLE recordings ADD CONSTRAINT chk_recording_status CHECK (
+                            status IN ('RECORDING', 'COMPLETED', 'ERROR', 'INTERRUPTED',
+                                       'DELETING', 'DELETED', 'DELETE_FAILED'));
+                    END IF;
+                END $migration$;
+
                 -- 카메라별 녹화 검색
                 CREATE INDEX IF NOT EXISTS idx_recordings_camera
                 ON recordings(camera_id);
@@ -434,12 +455,16 @@ namespace VideoMonitor.Services
             return logs;
         }
 
-        internal async Task<RecordingRetentionPolicy> LoadRetentionPolicyAsync()
+        internal ValueTask<NpgsqlConnection> OpenDeletionConnectionAsync() =>
+            _dataSource.OpenConnectionAsync();
+
+        internal async Task<RecordingRetentionPolicy> LoadRetentionPolicyAsync(NpgsqlConnection? connection = null)
         {
-            await using var command = _dataSource.CreateCommand("""
+            const string sql = """
                 SELECT age_enabled, days, space_enabled, minimum_gb, updated_at
                 FROM recording_retention_policy WHERE singleton;
-                """);
+                """;
+            await using var command = connection == null ? _dataSource.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
             await using var reader = await command.ExecuteReaderAsync();
             if (!await reader.ReadAsync())
                 return new();
@@ -480,7 +505,7 @@ namespace VideoMonitor.Services
 
         // 미완료 파일도 미등록으로 오인하지 않도록 전체 경로 조회
         internal async Task<List<RecordingIntegrityRow>> GetIntegrityRowsAsync(
-            System.Threading.CancellationToken token)
+            System.Threading.CancellationToken token, NpgsqlConnection? connection = null)
         {
             const string sql = """
                 SELECT camera_id, file_path, file_size_bytes, status, recording_id, started_at, ended_at
@@ -488,7 +513,7 @@ namespace VideoMonitor.Services
                 """;
 
             var rows = new List<RecordingIntegrityRow>();
-            await using var command = _dataSource.CreateCommand(sql);
+            await using var command = connection == null ? _dataSource.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
             await using var reader = await command.ExecuteReaderAsync(token);
 
             while (await reader.ReadAsync(token))
