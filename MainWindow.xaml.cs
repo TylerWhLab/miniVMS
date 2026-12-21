@@ -83,6 +83,11 @@ namespace VideoMonitor
             DataContext = this;
 
             Loaded += MainWindow_Loaded;
+            Closing += (_, e) =>
+            {
+                if (_storageWindow?.IsDeleting == true)
+                    e.Cancel = true;
+            };
             Closed += MainWindow_Closed;
 
             PreviewKeyDown += MainWindow_PreviewKeyDown; // 전체 화면
@@ -510,6 +515,8 @@ namespace VideoMonitor
 
                 // DB 테이블 초기화
                 await _databaseService.InitializeAsync();
+                await new RecordingDeletionService(_databaseService,
+                    new StorageManagementService(_recordingStoragePath)).RecoverAsync();
 
                 // 카메라 목록 조회
                 var groups =

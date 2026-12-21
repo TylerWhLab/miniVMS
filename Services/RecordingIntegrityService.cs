@@ -16,7 +16,24 @@ namespace VideoMonitor.Services
                 // 검사 도중 생성된 세그먼트도 다음 검사까지 보류한다.
                 var cutoff = DateTime.UtcNow.AddMinutes(-2);
                 var rows = await databaseService.GetIntegrityRowsAsync(token);
-                return Scan(recordingPath, rows, cutoff, token);
+                var result = Scan(recordingPath, rows, cutoff, token);
+                // 첫 조회 후 삭제된 파일을 누락이나 공유 오류로 보고하지 않는다.
+                if (result.Counts[MISSING] > 0 || result.Counts[ERROR] > 0)
+                {
+                    var deleting = (await databaseService.GetIntegrityRowsAsync(token))
+                        .Where(r => r.Status is "DELETING" or "DELETED" or "DELETE_FAILED")
+                        .Select(r => r.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    bool Removed(RecordingIntegrityItem item) =>
+                        item.Status is MISSING or ERROR && deleting.Contains(item.FilePath);
+                    foreach (var issue in result.Issues.Where(Removed))
+                    {
+                        result.Counts[issue.Status]--;
+                        result.Skipped++;
+                    }
+                    result.Issues.RemoveAll(Removed);
+                    result.Items.RemoveAll(Removed);
+                }
+                return result;
             }, token);
         }
 

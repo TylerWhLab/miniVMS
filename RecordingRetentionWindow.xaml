@@ -1,7 +1,7 @@
 <Window x:Class="VideoMonitor.RecordingRetentionWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="녹화 보존 정책" Width="1240" Height="700" MinWidth="940" MinHeight="520"
+        Title="녹화 보존 정책" Width="1240" Height="800" MinWidth="940" MinHeight="620"
         Background="#181B20" Foreground="#E5E7EB" WindowStartupLocation="CenterOwner"
         Loaded="Window_Loaded">
     <Window.Resources>
@@ -9,8 +9,6 @@
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,0,10,0"/>
-            <EventSetter Event="Checked" Handler="PolicyChanged"/>
-            <EventSetter Event="Unchecked" Handler="PolicyChanged"/>
         </Style>
         <Style TargetType="Button">
             <Setter Property="Foreground" Value="White"/>
@@ -38,10 +36,10 @@
             <TextBlock x:Name="Updated" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#9CA3AF"/>
         </DockPanel>
         <StackPanel x:Name="ControlsPanel" Grid.Row="1" Orientation="Horizontal" Margin="0,18" IsEnabled="False">
-            <CheckBox x:Name="Age" Content="보존 기간(일)"/>
+            <CheckBox x:Name="Age" Checked="PolicyChanged" Unchecked="PolicyChanged" Content="보존 기간(일)"/>
             <ComboBox x:Name="Days" Width="80" Margin="0,0,28,0" VerticalContentAlignment="Center"
                       SelectionChanged="PolicyChanged"/>
-            <CheckBox x:Name="Space" Content="최소 여유 공간(GB)"/>
+            <CheckBox x:Name="Space" Checked="PolicyChanged" Unchecked="PolicyChanged" Content="최소 여유 공간(GB)"/>
             <TextBox x:Name="Minimum" Width="105" Padding="6" VerticalContentAlignment="Center"
                      Background="#272B33" Foreground="White" TextChanged="PolicyChanged"/>
             <Button Content="정책 저장" Click="Save_Click"/>
@@ -61,6 +59,14 @@
                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                   VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True">
             <DataGrid.Columns>
+                <DataGridTemplateColumn Header="선택" Width="56">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox HorizontalAlignment="Center" Margin="0" Click="Selection_Click"
+                                      IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="녹화 ID" Binding="{Binding RecordingId}" Width="85"/>
                 <DataGridTextColumn Header="카메라 ID" Binding="{Binding CameraId}" Width="100"/>
                 <DataGridTextColumn Header="파일명" Binding="{Binding FileName}" Width="230"/>
@@ -72,7 +78,19 @@
                 <DataGridTextColumn Header="전체 경로" Binding="{Binding FilePath}" Width="SizeToCells" MinWidth="400"/>
             </DataGrid.Columns>
         </DataGrid>
-        <TextBlock Grid.Row="5" Margin="0,12,0,0" Foreground="#9CA3AF"
-                   Text="현재 입력값으로만 검사합니다. 파일과 녹화 이력은 변경되지 않으며 실제 삭제 전에는 다시 검증해야 합니다."/>
+        <StackPanel Grid.Row="5" Margin="0,10,0,0">
+            <DockPanel>
+                <Button x:Name="DeleteButton" DockPanel.Dock="Right" Background="#B33140"
+                        Content="선택 파일 삭제" Click="Delete_Click" IsEnabled="False"/>
+                <Button x:Name="SelectAllButton" Content="전체 선택" Click="Selection_Click" IsEnabled="False"/>
+                <Button x:Name="ClearButton" Content="전체 선택 해제" Click="Selection_Click" IsEnabled="False"/>
+                <TextBlock x:Name="SelectedSummary" VerticalAlignment="Center" Margin="14,0" TextWrapping="Wrap"/>
+            </DockPanel>
+            <ProgressBar x:Name="DeleteProgress" Height="6" Margin="0,10,0,4" Visibility="Collapsed"/>
+            <TextBlock x:Name="ResultSummary" TextWrapping="Wrap" Foreground="#FBBF24" Margin="0,6"/>
+            <ListBox x:Name="Details" Background="#22262D" BorderThickness="0" Foreground="White"
+                     MaxHeight="90" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
+            <TextBlock Foreground="#9CA3AF" Text="미리보기는 현재 입력값으로 검사합니다. 삭제하려면 정책을 저장한 후 미리보기를 실행하세요."/>
+        </StackPanel>
     </Grid>
 </Window>
