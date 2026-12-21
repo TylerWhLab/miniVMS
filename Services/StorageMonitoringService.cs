@@ -132,7 +132,8 @@ internal sealed class StorageMonitoringService(
             status = NORMAL;
 
         return new(path, disk?.DriveName, disk?.TotalBytes, disk?.UsedBytes, disk?.FreeBytes,
-            disk?.UsedPercent, minimum, warning, status, DateTime.Now, error, policy?.SpaceEnabled);
+            disk?.UsedPercent, minimum, warning, status, disk?.CheckedAt is { } time && time != default ? time : DateTime.Now,
+            error, policy?.SpaceEnabled) { Policy = policy };
     }
 
     private async Task CheckAsync(CancellationToken token)

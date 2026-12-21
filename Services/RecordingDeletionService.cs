@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Threading;
 using Npgsql;
 using VideoMonitor.Models;
 using static VideoMonitor.Models.DeletionStatus;
@@ -9,6 +10,17 @@ namespace VideoMonitor.Services;
 internal sealed class RecordingDeletionService(DatabaseService database, StorageManagementService storage)
 {
     private readonly string _root = Path.TrimEndingDirectorySeparator(storage.RecordingPath);
+
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    internal bool RecoveryCompleted { get; private set; }
+
+    // 파일별 예약과 별개로, 후보를 소비하는 전체 작업을 보호한다.
+    internal IDisposable? TryBegin() => _gate.Wait(0) ? new Batch(_gate) : null;
+
+    private sealed class Batch(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
 
     private async Task LogAsync(string level, string message)
     {
@@ -26,36 +38,46 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         RecordingRetentionPolicy policy, Func<string[]> playing, IProgress<(int Count, string Text)> progress)
         => Task.Run(async () =>
     {
+        using var batch = TryBegin() ?? throw new InvalidOperationException("다른 삭제 작업이 진행 중입니다.");
         var result = new RecordingDeletionResult(selected.Length);
         long? before = Free();
         await LogAsync("INFO", $"녹화 파일 삭제 시작 {selected.Length}건");
         foreach (var item in selected.OrderBy(c => c.EndedAt).ThenBy(c => c.RecordingId))
         {
-            RecordingDeletionItemResult outcome;
-            try
-            {
-                if (!RecordingService.ReserveDeletion(item.FilePath))
-                    outcome = new(item.RecordingId, item.FilePath, SKIPPED, "활성 녹화 세션 또는 삭제 예약");
-                else
-                {
-                    try { outcome = await DeleteOneAsync(item, policy, playing); }
-                    finally { RecordingService.ReleaseDeletion(item.FilePath); }
-                }
-            }
-            catch (Exception ex)
-            {
-                outcome = new(item.RecordingId, item.FilePath, RECOVERY_REQUIRED, $"처리 상태 확인 필요 {ex.Message}");
-            }
+            var outcome = await DeleteItemAsync(item, policy, playing);
             result.Add(outcome);
             progress.Report((result.Items.Count, result.ToString()));
-            await LogAsync(outcome.Status switch { SUCCESS => "INFO", SKIPPED => "WARNING", _ => "ERROR" },
-                $"녹화 삭제 #{item.RecordingId} {outcome.Status} {item.FilePath} {outcome.Detail}");
         }
         result.FreeSpaceChange = Free() - before;
         result.EndedAt = DateTimeOffset.Now;
         await LogAsync("INFO", $"녹화 파일 삭제 완료 {result}, 성공 파일 {result.DeletedBytes} B");
         return result;
     });
+
+    internal async Task<RecordingDeletionItemResult> DeleteItemAsync(RecordingDeletionCandidate item,
+        RecordingRetentionPolicy policy, Func<string[]> playing,
+        AutomaticRetentionTrigger? trigger = null, Func<bool>? safeToContinue = null)
+    {
+        RecordingDeletionItemResult outcome;
+        try
+        {
+            if (!RecordingService.ReserveDeletion(item.FilePath))
+                outcome = new(item.RecordingId, item.FilePath, SKIPPED, "활성 녹화 세션 또는 삭제 예약");
+            else
+            {
+                try { outcome = await DeleteOneAsync(item, policy, playing, trigger, safeToContinue); }
+                finally { RecordingService.ReleaseDeletion(item.FilePath); }
+            }
+        }
+        catch (Exception ex)
+        {
+            outcome = new(item.RecordingId, item.FilePath, RECOVERY_REQUIRED, $"처리 상태 확인 필요 {ex.Message}");
+        }
+        string prefix = trigger == null ? "" : $"자동 {trigger} ";
+        await LogAsync(outcome.Status switch { SUCCESS => "INFO", SKIPPED => "WARNING", _ => "ERROR" },
+            $"{prefix}녹화 삭제 #{item.RecordingId} {outcome.Status} {item.FilePath} {outcome.Detail}");
+        return outcome;
+    }
 
     private bool IsDuplicate(string other, string path)
     {
@@ -81,22 +103,28 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
             storage.GetFreeBytes() < checked(policy.MinimumGb * RecordingRetentionPolicy.Gb));
 
     private async Task<RecordingDeletionItemResult> DeleteOneAsync(RecordingDeletionCandidate item,
-        RecordingRetentionPolicy policy, Func<string[]> playing)
+        RecordingRetentionPolicy policy, Func<string[]> playing,
+        AutomaticRetentionTrigger? trigger, Func<bool>? safeToContinue)
     {
         long id = item.RecordingId;
         string path = item.FilePath;
         RecordingDeletionItemResult Outcome(DeletionStatus status, string detail) =>
             new(id, path, status, detail, status == SUCCESS ? item.FileSizeBytes : 0);
 
+        bool automatic = trigger.HasValue;
+        var effective = trigger is { } reason ? policy.ForTrigger(reason) : policy;
         bool claimAttempted = false, claimed = false, deletionAttempted = false;
         try
         {
             policy.Validate();
             if (id <= 0 || item.Stamp == null || policy.UpdatedAt == null ||
-                policy != await database.LoadRetentionPolicyAsync() || !Eligible(policy, item))
+                policy != await database.LoadRetentionPolicyAsync() || !Eligible(effective, item) ||
+                (automatic && safeToContinue?.Invoke() != true))
                 return Outcome(SKIPPED, "정책 변경, 기준 충족 또는 잘못된 후보");
 
             var rows = await database.GetIntegrityRowsAsync(default);
+            if (automatic && rows.Any(r => r.Status is "DELETING" or "DELETE_FAILED"))
+                return Outcome(RECOVERY_REQUIRED, "이전 삭제 상태 복구 필요");
             if (!Matches(rows.SingleOrDefault(r => r.RecordingId == id), item, "COMPLETED"))
                 return Outcome(SKIPPED, "DB 이력 없음 또는 상태·경로·크기·시각 변경");
 
@@ -108,12 +136,12 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
 
             // 공간 정책은 앞선 삭제와 다른 파일의 변경에 따라 후보 순위도 다시 달라진다.
             if (item.RetentionReason == RetentionReason.LOW_DISK_SPACE &&
-                !Scan(storage, rows, policy, playing, default).Candidates.Any(c => c.RecordingId == id))
+                !Scan(storage, rows, effective, playing, default, automatic).Candidates.Any(c => c.RecordingId == id))
                 return Outcome(SKIPPED, "현재 여유 공간 정책 후보에서 제외");
 
             using var file = new RecordingFileGuard(_root, path);
             if (!file.Open(true))
-                return Outcome(SKIPPED, "파일 없음");
+                return Outcome(automatic ? RECOVERY_REQUIRED : SKIPPED, "파일 없음");
             file.Verify(item.Stamp, item.FileSizeBytes);
 
             await using var connection = await database.OpenDeletionConnectionAsync();
@@ -128,7 +156,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                 WHERE recording_id=$1 AND status='COMPLETED' AND camera_id=$4 AND file_path=$5
                     AND started_at=$6 AND ended_at=$7 AND file_size_bytes=$8
                 """, connection);
-            Add(claim, id, item.Stamp, item.RetentionReason.ToString(), item.CameraId, path,
+            Add(claim, id, item.Stamp, (automatic ? "AUTO_" : "") + item.RetentionReason, item.CameraId, path,
                 item.StartedAt.ToUniversalTime(), item.EndedAt.ToUniversalTime(), item.FileSizeBytes);
             claimAttempted = true;
             if (await claim.ExecuteNonQueryAsync() != 1)
@@ -160,10 +188,17 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                         break;
                     }
                 }
-                if (policy != await database.LoadRetentionPolicyAsync(connection) || !Eligible(policy, item))
+                if (automatic && rows.Any(r => r.RecordingId != id && r.Status is "DELETING" or "DELETE_FAILED"))
+                {
+                    await FinishAsync(connection, current!, "COMPLETED", "다른 삭제 상태 복구 필요");
+                    await transaction.CommitAsync();
+                    return Outcome(RECOVERY_REQUIRED, "다른 삭제 상태 복구 필요");
+                }
+                else if (policy != await database.LoadRetentionPolicyAsync(connection) || !Eligible(effective, item) ||
+                    (automatic && safeToContinue?.Invoke() != true))
                     skip = "정책 변경 또는 여유 공간 확보 완료";
             }
-            catch (Exception ex) when (RecordingIntegrityService.IsFileError(ex)) { skip = ex.Message; }
+            catch (Exception ex) when (!automatic && RecordingIntegrityService.IsFileError(ex)) { skip = ex.Message; }
 
             if (skip != null)
             {
@@ -182,8 +217,10 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         {
             if (ex is NpgsqlException || (claimAttempted && ex is not IOException))
                 await LogAsync("ERROR", $"삭제 DB 조회·갱신 실패 #{id} {ex.Message}");
+            if (!claimAttempted && ex is IOException { HResult: unchecked((int)0x80070020) })
+                return Outcome(SKIPPED, "녹화·재생 중 또는 파일 공유 위반");
             if (!claimAttempted)
-                return Outcome(ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
+                return Outcome(automatic ? RECOVERY_REQUIRED : ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
             if (claimed)
             {
                 try
@@ -191,7 +228,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                     var state = await RecoverOneAsync(id, ex.Message);
                     await LogAsync(state == "COMPLETED" ? "WARNING" : "ERROR", $"삭제 오류 후 복구 #{id} {state}");
                     if (state == "COMPLETED")
-                        return Outcome(deletionAttempted || ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
+                        return Outcome(automatic || deletionAttempted || ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
                 }
                 catch (Exception error)
                 {
@@ -247,6 +284,8 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
 
     internal Task RecoverAsync() => Task.Run(async () =>
     {
+        using var batch = TryBegin() ?? throw new InvalidOperationException("삭제 작업 진행 중");
+        RecoveryCompleted = false;
         try
         {
             var ids = new List<long>();
@@ -256,15 +295,22 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
             await using (var reader = await command.ExecuteReaderAsync())
                 while (await reader.ReadAsync())
                     ids.Add(reader.GetInt64(0));
+            bool resolved = true;
             foreach (long id in ids)
             {
                 try
                 {
                     var state = await RecoverOneAsync(id, null);
+                    if (state is "DELETE_FAILED" or "처리 중") resolved = false;
                     await LogAsync(state == "DELETE_FAILED" ? "WARNING" : "INFO", $"삭제 상태 복구 #{id} {state}");
                 }
-                catch (Exception ex) { await LogAsync("ERROR", $"삭제 상태 복구 실패 #{id} {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    resolved = false;
+                    await LogAsync("ERROR", $"삭제 상태 복구 실패 #{id} {ex.Message}");
+                }
             }
+            RecoveryCompleted = resolved;
         }
         catch (Exception ex) { await LogAsync("ERROR", $"삭제 상태 조회 실패 {ex.Message}"); }
     });

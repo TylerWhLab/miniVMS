@@ -13,6 +13,9 @@ namespace VideoMonitor
         private readonly StorageManagementService _storageService;
         private readonly StorageMonitoringService _monitor;
         private bool _closed;
+        private readonly AutomaticRetentionService? _automatic;
+        private readonly RecordingDeletionService? _deletion;
+        private AutomaticRetentionResult? _shownExecution;
 
         internal void PrepareForShutdown()
         {
@@ -39,12 +42,12 @@ namespace VideoMonitor
 
         private void RetentionButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_database == null)
+            if (_database == null || _deletion == null || _automatic == null)
                 return;
 
             if (_retentionWindow == null)
             {
-                _retentionWindow = new RecordingRetentionWindow(_database, _storageService) { Owner = this };
+                _retentionWindow = new RecordingRetentionWindow(_database, _storageService, _deletion, _automatic) { Owner = this };
                 _retentionWindow.Closed += (_, _) => _retentionWindow = null;
                 _retentionWindow.Show();
                 return;
@@ -59,7 +62,8 @@ namespace VideoMonitor
         private RecordingIntegrityWindow? _integrityWindow;
 
         internal StorageWindow(string recordingPath, DatabaseService? databaseService,
-            StorageMonitoringService monitor)
+            StorageMonitoringService monitor, AutomaticRetentionService? automatic,
+            RecordingDeletionService? deletion)
         {
             InitializeComponent();
             Closing += (_, e) =>
@@ -69,7 +73,15 @@ namespace VideoMonitor
             };
             _monitor = monitor;
             _database = databaseService;
-            RetentionButton.IsEnabled = databaseService != null;
+            _automatic = automatic;
+            _deletion = deletion;
+            RetentionButton.IsEnabled = databaseService != null && deletion != null && automatic != null;
+            if (_automatic != null)
+            {
+                _automatic.StatusChanged += OnAutomaticChanged;
+                _shownExecution = _automatic.Status.LastExecution;
+                ShowAutomatic(_automatic.Status);
+            }
 
             _storageService =
                 new StorageManagementService(recordingPath);
@@ -84,6 +96,7 @@ namespace VideoMonitor
             {
                 _closed = true;
                 _monitor.ResultUpdated -= OnDiskUpdated;
+                if (_automatic != null) _automatic.StatusChanged -= OnAutomaticChanged;
             };
             RecordingPathText.Text = _storageService.RecordingPath;
             if (_monitor.LastResult is { } result)
@@ -99,6 +112,21 @@ namespace VideoMonitor
             StorageHealthStatus.CRITICAL => Brushes.Salmon,
             _ => Brushes.LightGray
         };
+
+        private void OnAutomaticChanged(AutomaticRetentionStatus status)
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                Dispatcher.InvokeAsync(() => { if (!_closed) ShowAutomatic(status); });
+        }
+
+        private void ShowAutomatic(AutomaticRetentionStatus status)
+        {
+            AutoStatusText.Text = status.Label + (status.Message == null ? "" : $" · {status.Message}");
+            if (_shownExecution == status.LastExecution) return;
+            _shownExecution = status.LastExecution;
+            if (_isRefreshing) _refreshPending = true;
+            else _ = RefreshStorageInfoAsync(quiet: true);
+        }
 
         private void OnDiskUpdated(StorageMonitoringResult result)
         {
@@ -177,7 +205,7 @@ namespace VideoMonitor
             await RefreshStorageInfoAsync();
         }
 
-        private async Task RefreshStorageInfoAsync()
+        private async Task RefreshStorageInfoAsync(bool quiet = false)
         {
             if (_closed || _isRefreshing)
                 return;
@@ -212,6 +240,7 @@ namespace VideoMonitor
             {
                 if (_closed) return;
                 StatusText.Text = "저장소 조회 실패";
+                if (quiet) return;
 
                 MessageBox.Show(
                     this,
@@ -226,7 +255,7 @@ namespace VideoMonitor
                 if (_refreshPending)
                 {
                     _refreshPending = false;
-                    await RefreshStorageInfoAsync();
+                    await RefreshStorageInfoAsync(quiet: true);
                 }
                 RefreshButton.IsEnabled = true;
             }

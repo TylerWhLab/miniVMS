@@ -77,6 +77,10 @@ namespace VideoMonitor
         private StorageWindow? _storageWindow;
         private readonly StorageMonitoringService _monitor;
         private bool _stoppingMonitor;
+        private RecordingDeletionService? _deletion;
+        private AutomaticRetentionService? _automatic;
+        private Task _initialization = Task.CompletedTask;
+        private bool _initialized;
 
         public MainWindow()
         {
@@ -92,7 +96,6 @@ namespace VideoMonitor
             _monitor.ResultUpdated += OnDiskUpdated;
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
-            Closed += MainWindow_Closed;
 
             PreviewKeyDown += MainWindow_PreviewKeyDown; // 전체 화면
         }
@@ -102,6 +105,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (!_initialization.IsCompleted || _stoppingMonitor) return;
             if (_storageWindow != null) // _storageWindow -> 화면 중복 생성 방지
             {
                 if (_storageWindow.WindowState ==
@@ -117,7 +121,7 @@ namespace VideoMonitor
 
             try
             {
-                _storageWindow = new StorageWindow(_recordingStoragePath, _databaseService, _monitor)
+                _storageWindow = new StorageWindow(_recordingStoragePath, _databaseService, _monitor, _automatic, _deletion)
                 {
                     Owner = this
                 };
@@ -487,11 +491,17 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
-            try { await InitializeMainAsync(); }
+            if (_initialized) return;
+            _initialized = true;
+            _initialization = InitializeMainAsync();
+            try { await _initialization; }
             finally
             {
                 if (!_isClosing && !_stoppingMonitor)
+                {
                     _monitor.Start();
+                    _automatic?.Start();
+                }
             }
         }
 
@@ -536,8 +546,9 @@ namespace VideoMonitor
 
                 // DB 테이블 초기화
                 await _databaseService.InitializeAsync();
-                await new RecordingDeletionService(_databaseService,
-                    new StorageManagementService(_recordingStoragePath)).RecoverAsync();
+                var storage = new StorageManagementService(_recordingStoragePath);
+                _deletion = new RecordingDeletionService(_databaseService, storage);
+                await _deletion.RecoverAsync();
 
                 // 카메라 목록 조회
                 var groups =
@@ -561,6 +572,10 @@ namespace VideoMonitor
                     EventLogs.Add(log);
                 }
 
+                _automatic = new AutomaticRetentionService(_monitor, storage, _databaseService, _deletion,
+                    () => Dispatcher.Invoke(() => Application.Current.Windows.OfType<RecordingWindow>()
+                        .Select(w => w.CurrentPlaybackPath).OfType<string>().ToArray()), WriteMonitoringLogAsync);
+                _automatic.StatusChanged += OnAutomaticChanged;
                 ConnectionStateText.Text = "DB CONNECTED";
 
                 AddLog(
@@ -818,6 +833,26 @@ namespace VideoMonitor
 
 
 
+        private AutomaticRetentionResult? _shownExecution;
+
+        private void OnAutomaticChanged(AutomaticRetentionStatus status)
+        {
+            if (_isClosing || Dispatcher.HasShutdownStarted) return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_isClosing) return;
+                AutoStatusText.Text = status.Label;
+                AutoStatusText.ToolTip = status.Message;
+                if (status.LastExecution is not { } execution || _shownExecution == execution) return;
+                _shownExecution = execution;
+                var ids = execution.Deletion.Items.Where(i => i.Status != DeletionStatus.SKIPPED)
+                    .Select(i => i.RecordingId).ToHashSet();
+                if (ids.Count == 0) return;
+                foreach (var window in Application.Current.Windows.OfType<RecordingWindow>().ToArray())
+                    window.InvalidateDeleted(ids);
+            });
+        }
+
         private void OnDiskUpdated(StorageMonitoringResult result)
         {
             if (_isClosing || Dispatcher.HasShutdownStarted) return;
@@ -848,15 +883,20 @@ namespace VideoMonitor
                 e.Cancel = true;
                 return;
             }
-            if (!_monitor.IsRunning) return;
+            if (_isClosing) return;
 
             // Closed 이후에는 WPF 디스패처가 종료될 수 있어 종료 로그와 감시 해제를 먼저 기다린다.
             e.Cancel = true;
             _stoppingMonitor = true;
             IsEnabled = false;
             _storageWindow?.PrepareForShutdown();
+            var stopping = _automatic?.StopAsync();
             await Task.Yield();
+            await _initialization;
+            if (stopping != null) await stopping;
             await Task.Run(_monitor.StopAsync);
+            // 마지막 FFmpeg 세그먼트의 DB 기록도 디스패처가 살아 있을 때 완료한다.
+            await ReleaseResourcesAsync();
             _stoppingMonitor = false;
             Close();
         }
@@ -873,12 +913,11 @@ namespace VideoMonitor
 
             네 개의 플레이어가 사용하는 공통 엔진을 먼저 해제하면 문제 생김
          */
-        private async void MainWindow_Closed(
-            object? sender,
-            EventArgs e)
+        private async Task ReleaseResourcesAsync()
         {
             _isClosing = true;
             _monitor.ResultUpdated -= OnDiskUpdated;
+            if (_automatic != null) _automatic.StatusChanged -= OnAutomaticChanged;
 
             // 1. 모든 영상 세션 종료
             foreach (var session in _streamSessions.Values)

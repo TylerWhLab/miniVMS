@@ -7,6 +7,8 @@ internal sealed record StorageMonitoringResult(
     double? UsedPercent, long? MinimumFreeBytes, long? WarningThresholdBytes,
     StorageHealthStatus Status, DateTime CheckedAt, string? ErrorMessage, bool? IsDiskSpacePolicyEnabled)
 {
+    internal RecordingRetentionPolicy? Policy { get; init; }
+
     internal static string Capacity(long? bytes) => bytes.HasValue
         ? $"{(double)bytes.Value / RecordingRetentionPolicy.Gb:N1} GB" : "—";
 }

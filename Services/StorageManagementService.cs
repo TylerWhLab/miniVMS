@@ -19,8 +19,12 @@ namespace VideoMonitor.Services
 
         internal string RecordingPath => _recordingPath;
 
-        internal long GetFreeBytes() =>
-            new DriveInfo(Path.GetPathRoot(_recordingPath)!).TotalFreeSpace;
+        internal long GetFreeBytes() => GetDiskInfo().FreeBytes;
+
+        internal StorageManagementService(string recordingPath, Func<StorageInfo> readDisk)
+            : this(recordingPath) => _readDisk = readDisk;
+
+        private readonly Func<StorageInfo>? _readDisk;
 
         public Task<StorageInfo> GetStorageInfoAsync()
         {
@@ -37,6 +41,8 @@ namespace VideoMonitor.Services
         {
             if (!Directory.Exists(_recordingPath))
                 throw new DirectoryNotFoundException("녹화 저장 경로가 없거나 접근할 수 없습니다.");
+            if (_readDisk != null)
+                return _readDisk();
 
             string directory = Path.TrimEndingDirectorySeparator(_recordingPath);
             if (!Path.EndsInDirectorySeparator(directory))

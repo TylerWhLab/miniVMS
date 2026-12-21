@@ -40,6 +40,8 @@
                 HorizontalContentAlignment="Stretch" ToolTip="저장소 관리 열기">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Right" Text="저장소 관리  ›" Foreground="#93C5FD"/>
+                <TextBlock DockPanel.Dock="Right" x:Name="AutoStatusText" Text="Auto Retention: BLOCKED"
+                           Foreground="#FBBF24" Margin="0,0,16,0"/>
                 <TextBlock x:Name="DiskStatusText" Text="디스크 감시 준비 중…" Foreground="#9CA3AF"
                            Margin="0,0,12,0" TextTrimming="CharacterEllipsis"/>
             </DockPanel>
