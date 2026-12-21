@@ -10,7 +10,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input; // 화면 모드 관리 필드
 using System.Windows.Media; // 화면 모드 관리 필드
-using System.Windows.Threading; // watchdog
+using System.Windows.Threading;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Threading;
 
 using LibVLCSharp.Shared; // 영상 재생 객체
 using LibVLCSharp.WPF;
@@ -61,11 +64,14 @@ namespace VideoMonitor
             _streamSessions = new(
                 StringComparer.OrdinalIgnoreCase);
 
-        // 감시 기준: 10초
-        private const int WatchdogTimeoutSeconds = 10;
-
-        // 재접속 최대 횟수
-        private const int MaxReconnectAttempts = 5;
+        private readonly CameraWatchdogService _watchdog = new();
+        private readonly Dictionary<string, (TextBlock Title, TextBlock Status)> _tiles =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<CameraGroup> _observedGroups = [];
+        private readonly HashSet<Camera> _observedCameras = [];
+        private readonly List<Task> _cameraLogWrites = [];
+        private int _refreshQueued;
+        private bool _listChanged;
 
         // 녹화 서비스
         private RecordingManager? _recordingManager;
@@ -94,6 +100,9 @@ namespace VideoMonitor
                 token => (_databaseService ?? throw new InvalidOperationException("DB 연결 없음"))
                     .LoadRetentionPolicyAsync(token: token), WriteMonitoringLogAsync);
             _monitor.ResultUpdated += OnDiskUpdated;
+            CameraGroups.CollectionChanged += CameraListChanged;
+            _watchdog.ResultUpdated += OnCameraResult;
+            _watchdog.LogGenerated += OnCameraLog;
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
 
@@ -300,7 +309,7 @@ namespace VideoMonitor
 
             /* 해당 Border가 두 개의 행과 두 개의 열을 차지하도록 설정 -> 전체 화면 */
             /* 다른 타일은 Collapsed로 숨겨짐 */
-            /* 단, 타일만 숨기는 것이므로 나머지 세 카메라의 MediaPlayer와 RTSP 연결은 유지, 다른 채널의 Watchdog와 자동 재접속은 계속 동작 */
+            /* 단, 타일만 숨기는 것이므로 나머지 세 카메라의 MediaPlayer와 RTSP 연결은 유지, 숨긴 채널도 감시를 계속한다. */
             Grid.SetRowSpan(selectedTile, 2);
             Grid.SetColumnSpan(selectedTile, 2);
 
@@ -379,34 +388,111 @@ namespace VideoMonitor
         }
 
         // 상태와 로그를 MainWindow에 전달
-        // 각 세션은 자기 영상 영역만 업데이트하고, 통합 이벤트 로그는 기존 AddLog()를 사용
-        private void RegisterStreamSession(
-            string cameraId,
-            VideoView videoView,
-            TextBlock statusText)
+        private void RegisterStreamSession(string cameraId, VideoView videoView,
+            TextBlock title, TextBlock status)
         {
-            if (_libVlc == null)
-                throw new InvalidOperationException(
-                    "VLC 엔진이 초기화되지 않았습니다.");
+            if (_libVlc == null) throw new InvalidOperationException("VLC 엔진 초기화 필요");
+            _streamSessions.Add(cameraId, new CameraStreamSession(cameraId, videoView, _libVlc, _watchdog));
+            _tiles.Add(cameraId, (title, status));
+        }
 
-            var session = new CameraStreamSession(
-                cameraId,
-                videoView,
-                _libVlc,
-                Dispatcher,
-                (status, level, message) =>
+        private void CameraListChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            // 그룹 이동 중의 일시적인 Remove/Add를 한 번에 반영한다.
+            _listChanged = true;
+            QueueCameraRefresh();
+        }
+
+        private void CameraPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(Camera.CameraId) or nameof(Camera.RtspUrl) or nameof(Camera.Name))
+            {
+                _listChanged = true;
+                QueueCameraRefresh();
+            }
+        }
+
+        private void UnsubscribeCameraList()
+        {
+            foreach (var group in _observedGroups) group.Cameras.CollectionChanged -= CameraListChanged;
+            foreach (var camera in _observedCameras) camera.PropertyChanged -= CameraPropertyChanged;
+            _observedGroups.Clear();
+            _observedCameras.Clear();
+        }
+
+        private void SyncCameras()
+        {
+            _listChanged = false;
+            UnsubscribeCameraList();
+            foreach (var group in CameraGroups)
+            {
+                if (_observedGroups.Add(group)) group.Cameras.CollectionChanged += CameraListChanged;
+                foreach (var camera in group.Cameras)
+                    if (_observedCameras.Add(camera)) camera.PropertyChanged += CameraPropertyChanged;
+            }
+
+            foreach (var (id, session) in _streamSessions)
+            {
+                var camera = _observedCameras.FirstOrDefault(c =>
+                    StringComparer.OrdinalIgnoreCase.Equals(c.CameraId, id));
+                session.UpdateCamera(camera);
+                _tiles[id].Title.Text = camera?.DisplayName ?? $"{id} | 미등록";
+            }
+            if (SelectedCamera != null) SelectedCameraText.Text = SelectedCamera.DisplayName;
+        }
+
+        private void OnCameraResult(CameraHealthResult _) => QueueCameraRefresh();
+
+        private void OnCameraLog(string level, string message)
+        {
+            // 감시 서비스의 단일 알림 작업에서만 추가한다. 종료할 때 남은 기록을 기다린다.
+            _cameraLogWrites.RemoveAll(task => task.IsCompleted);
+            _cameraLogWrites.Add(WriteCameraLogAsync(level, message));
+        }
+
+        private async Task WriteCameraLogAsync(string level, string message)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try { await WriteMonitoringLogAsync(level, message, timeout.Token); }
+            catch (Exception ex) { Debug.WriteLine($"카메라 로그 저장 실패 {ex.GetType().Name}"); }
+        }
+
+        private void QueueCameraRefresh()
+        {
+            if (_isClosing || Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref _refreshQueued, 1) != 0)
+                return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                Interlocked.Exchange(ref _refreshQueued, 0);
+                if (_isClosing || _stoppingMonitor) return;
+                if (_listChanged) SyncCameras();
+                // Dispatcher 대기 중 교체된 세션의 결과를 화면에 다시 쓰지 않는다.
+                var results = _watchdog.GetAll().ToDictionary(x => x.CameraId, StringComparer.OrdinalIgnoreCase);
+                foreach (var camera in _observedCameras)
+                    camera.Health = results.GetValueOrDefault(camera.CameraId);
+                foreach (var (id, tile) in _tiles)
                 {
-                    // 해당 카메라의 상태만 갱신
-                    statusText.Text = $"상태: {status}";
-
-                    // 메인 이벤트 로그로 전달
-                    if (level != null && message != null)
+                    var health = results.GetValueOrDefault(id);
+                    tile.Status.Text = health == null ? "●  연결 중지" :
+                        $"●  {health.StatusText}   {health.DurationText}";
+                    tile.Status.ToolTip = health?.IsFault == true ? health.LastErrorMessage : null;
+                    tile.Status.Foreground = health?.Status switch
                     {
-                        AddLog(level, message);
-                    }
-                });
+                        CameraHealthStatus.ONLINE => Brushes.LightGreen,
+                        CameraHealthStatus.CONNECTING => Brushes.LightSkyBlue,
+                        CameraHealthStatus.BUFFERING => Brushes.Gold,
+                        CameraHealthStatus.STALLED or CameraHealthStatus.OFFLINE or CameraHealthStatus.ERROR => Brushes.Salmon,
+                        _ => Brushes.LightGray
+                    };
+                }
 
-            _streamSessions.Add(cameraId, session);
+                var active = results.Values.Where(h => h.IsMonitoring).ToArray();
+                int Count(CameraHealthStatus state) => active.Count(h => h.Status == state);
+                CameraSummaryText.Text = $"카메라 등록 {_observedCameras.Count}    감시 {active.Length}    " +
+                    $"정상 {Count(CameraHealthStatus.ONLINE)}    연결 중 {Count(CameraHealthStatus.CONNECTING)}    " +
+                    $"버퍼링 {Count(CameraHealthStatus.BUFFERING)}    장애 {active.Count(h => h.IsFault)}    " +
+                    $"중지 {_observedCameras.Count - active.Length}";
+            });
         }
 
         private void InitializeStreamSessions()
@@ -415,49 +501,34 @@ namespace VideoMonitor
 
             // VLC 엔진은 한 번만 생성
             _libVlc = new LibVLC(
-                "--no-video-title-show");
+                "--no-video-title-show", "--stats", "--quiet");
+            _watchdog.Start();
 
             RegisterStreamSession(
                 "CAM-01",
-                Cam01VideoView,
+                Cam01VideoView, Cam01Title,
                 Cam01StatusText);
 
             RegisterStreamSession(
                 "CAM-02",
-                Cam02VideoView,
+                Cam02VideoView, Cam02Title,
                 Cam02StatusText);
 
             RegisterStreamSession(
                 "CAM-03",
-                Cam03VideoView,
+                Cam03VideoView, Cam03Title,
                 Cam03StatusText);
 
             RegisterStreamSession(
                 "CAM-04",
-                Cam04VideoView,
+                Cam04VideoView, Cam04Title,
                 Cam04StatusText);
 
             ConnectionStateText.Text = "VLC READY";
         }
 
-        // UI 스레드 전달
-        // VLC 이벤트가 발생한 스레드와 WPF 화면을 변경하는 스레드를 분리
-        private void RunOnUi(Action action)
-        {
-            if (Dispatcher.CheckAccess())
-            {
-                action();
-            }
-            else
-            {
-                Dispatcher.BeginInvoke(new Action(action));
-            }
-        }
-
-        
-
         // 실제 스트림을 재생하는 메서드(RTSP 영상 재생 기능)
-        private void PlayCameraStream(Camera camera)
+        private async Task PlayCameraStreamAsync(Camera camera)
         {
             if (!_streamSessions.TryGetValue(
                 camera.CameraId,
@@ -472,13 +543,13 @@ namespace VideoMonitor
 
             try
             {
-                session.Start(camera);
+                await session.StartAsync(camera);
             }
             catch (Exception ex)
             {
                 AddLog(
                     "ERROR",
-                    $"{camera.CameraId} 영상 연결 실패: {ex.Message}");
+                    $"{camera.CameraId} 영상 연결 실패 ({ex.GetType().Name})");
             }
         }
 
@@ -576,6 +647,8 @@ namespace VideoMonitor
                     () => Dispatcher.Invoke(() => Application.Current.Windows.OfType<RecordingWindow>()
                         .Select(w => w.CurrentPlaybackPath).OfType<string>().ToArray()), WriteMonitoringLogAsync);
                 _automatic.StatusChanged += OnAutomaticChanged;
+                _listChanged = true;
+                QueueCameraRefresh();
                 ConnectionStateText.Text = "DB CONNECTED";
 
                 AddLog(
@@ -890,9 +963,17 @@ namespace VideoMonitor
             _stoppingMonitor = true;
             IsEnabled = false;
             _storageWindow?.PrepareForShutdown();
+            CameraGroups.CollectionChanged -= CameraListChanged;
+            UnsubscribeCameraList();
+            _watchdog.ResultUpdated -= OnCameraResult;
+            var watching = _watchdog.StopAsync();
             var stopping = _automatic?.StopAsync();
             await Task.Yield();
             await _initialization;
+            await watching;
+            _watchdog.LogGenerated -= OnCameraLog;
+            await Task.WhenAll(_cameraLogWrites);
+            _cameraLogWrites.Clear();
             if (stopping != null) await stopping;
             await Task.Run(_monitor.StopAsync);
             // 마지막 FFmpeg 세그먼트의 DB 기록도 디스패처가 살아 있을 때 완료한다.
@@ -922,7 +1003,7 @@ namespace VideoMonitor
             // 1. 모든 영상 세션 종료
             foreach (var session in _streamSessions.Values)
             {
-                session.Dispose();
+                await session.DisposeAsync();
             }
 
             _streamSessions.Clear();
@@ -1027,7 +1108,7 @@ namespace VideoMonitor
         }
 
         // 연결 테스트
-        private void ConnectTest_Click(
+        private async void ConnectTest_Click(
             object sender,
             RoutedEventArgs e)
         {
@@ -1037,11 +1118,11 @@ namespace VideoMonitor
                 return;
             }
 
-            PlayCameraStream(SelectedCamera); // 실제 RTSP 영상을 재생
+            if (_stoppingMonitor || _isClosing) return;
+            await PlayCameraStreamAsync(SelectedCamera); // 실제 RTSP 영상을 재생
         }
 
         // 연결 해제
-        // 자동 재접속 활성화된 상태 -> 사용자가 연결 해제를 누르는 경우 -> 재접속 시도 방지
         // CAM-01을 중지해도 CAM-02, CAM-03, CAM-04는 영향을 받지 않음
         private void DisconnectTest_Click(
             object sender,
@@ -1072,6 +1153,7 @@ namespace VideoMonitor
             string level,
             string message)
         {
+            message = CameraWatchdogService.RedactAddress(message);
             DisplayLog(level, message);
             _ = PersistEventLogSafelyAsync(level, message);
         }

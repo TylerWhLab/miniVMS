@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="Tests\**\*.cs" />
+    <Compile Remove="Tests\**\*.cs;WatchdogTests\**\*.cs" />
     <Folder Include="Client\" />
     <Folder Include="Api\" />
     <Folder Include="Core\" />
