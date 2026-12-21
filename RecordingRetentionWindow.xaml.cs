@@ -79,6 +79,8 @@ public partial class RecordingRetentionWindow : Window
         await RunAsync("정책 저장", async () =>
         {
             var time = await _database.SaveRetentionPolicyAsync(ReadPolicy());
+            if (Owner is StorageWindow owner)
+                owner.RequestDiskCheck();
             Updated.Text = $"설정 수정 시각  {time.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
             Status.Text = "정책을 저장했습니다.";
         });

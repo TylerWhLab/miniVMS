@@ -1,5 +1,8 @@
 ﻿using System;
 using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using VideoMonitor.Models;
 
@@ -21,30 +24,51 @@ namespace VideoMonitor.Services
 
         public Task<StorageInfo> GetStorageInfoAsync()
         {
-            return Task.Run(GetStorageInfo);
+            return Task.Run(() => ScanRecordings(GetDiskInfo()));
         }
 
-        private StorageInfo GetStorageInfo()
+        internal Task<StorageInfo> GetRecordingStatsAsync()
+        {
+            return Task.Run(() => ScanRecordings(new StorageInfo { RecordingPath = _recordingPath }));
+        }
+
+        // 드라이브 문자만 사용하면 하위 볼륨 탑재 폴더의 용량을 잘못 읽을 수 있다.
+        internal StorageInfo GetDiskInfo()
         {
             if (!Directory.Exists(_recordingPath))
+                throw new DirectoryNotFoundException("녹화 저장 경로가 없거나 접근할 수 없습니다.");
+
+            string directory = Path.TrimEndingDirectorySeparator(_recordingPath);
+            if (!Path.EndsInDirectorySeparator(directory))
+                directory += Path.DirectorySeparatorChar;
+
+            var volume = new StringBuilder(32768);
+            if (!GetVolumePathName(directory, volume, (uint)volume.Capacity) || volume.Length == 0 ||
+                !GetDiskFreeSpaceEx(directory, out long free, out long total, out _))
+                throw new IOException("저장소 볼륨 조회 실패", new Win32Exception(Marshal.GetLastWin32Error()));
+
+            if (total <= 0 || free < 0 || free > total)
+                throw new IOException("디스크 용량을 확인할 수 없습니다.");
+
+            return new StorageInfo
             {
-                throw new DirectoryNotFoundException(
-                    $"녹화 저장 경로가 존재하지 않습니다: {_recordingPath}");
-            }
+                RecordingPath = _recordingPath,
+                DriveName = volume.ToString(),
+                TotalBytes = total,
+                UsedBytes = total - free,
+                FreeBytes = free,
+                CheckedAt = DateTime.Now
+            };
+        }
 
-            string driveRoot =
-                Path.GetPathRoot(_recordingPath)
-                ?? throw new InvalidOperationException(
-                    "드라이브 경로를 확인할 수 없습니다.");
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetVolumePathName(string path, StringBuilder volume, uint size);
 
-            DriveInfo drive = new DriveInfo(driveRoot);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetDiskFreeSpaceEx(string path, out long available, out long total, out long free);
 
-            if (!drive.IsReady)
-            {
-                throw new IOException(
-                    "저장소 드라이브가 준비되지 않았습니다.");
-            }
-
+        private StorageInfo ScanRecordings(StorageInfo info)
+        {
             long recordingBytes = 0;
             int recordingFileCount = 0;
             int scanErrorCount = 0;
@@ -78,24 +102,11 @@ namespace VideoMonitor.Services
                 }
             }
 
-            long totalBytes = drive.TotalSize;
-            long freeBytes = drive.TotalFreeSpace;
-
-            return new StorageInfo
-            {
-                RecordingPath = _recordingPath,
-                DriveName = drive.Name,
-
-                TotalBytes = totalBytes,
-                UsedBytes = totalBytes - freeBytes,
-                FreeBytes = freeBytes,
-
-                RecordingBytes = recordingBytes,
-                RecordingFileCount = recordingFileCount,
-                ScanErrorCount = scanErrorCount,
-
-                CheckedAt = DateTime.Now
-            };
+            info.RecordingBytes = recordingBytes;
+            info.RecordingFileCount = recordingFileCount;
+            info.ScanErrorCount = scanErrorCount;
+            info.CheckedAt = DateTime.Now;
+            return info;
         }
     }
 }

@@ -75,6 +75,8 @@ namespace VideoMonitor
             ?? @"C:\VideoMonitor\Recordings";
 
         private StorageWindow? _storageWindow;
+        private readonly StorageMonitoringService _monitor;
+        private bool _stoppingMonitor;
 
         public MainWindow()
         {
@@ -82,12 +84,14 @@ namespace VideoMonitor
 
             DataContext = this;
 
+            var storage = new Lazy<StorageManagementService>(() => new(_recordingStoragePath));
+            _monitor = new StorageMonitoringService(_recordingStoragePath,
+                () => storage.Value.GetDiskInfo(),
+                token => (_databaseService ?? throw new InvalidOperationException("DB 연결 없음"))
+                    .LoadRetentionPolicyAsync(token: token), WriteMonitoringLogAsync);
+            _monitor.ResultUpdated += OnDiskUpdated;
             Loaded += MainWindow_Loaded;
-            Closing += (_, e) =>
-            {
-                if (_storageWindow?.IsDeleting == true)
-                    e.Cancel = true;
-            };
+            Closing += MainWindow_Closing;
             Closed += MainWindow_Closed;
 
             PreviewKeyDown += MainWindow_PreviewKeyDown; // 전체 화면
@@ -111,11 +115,18 @@ namespace VideoMonitor
                 return;
             }
 
-            _storageWindow =
-                new StorageWindow(_recordingStoragePath, _databaseService)
+            try
+            {
+                _storageWindow = new StorageWindow(_recordingStoragePath, _databaseService, _monitor)
                 {
                     Owner = this
                 };
+            }
+            catch (Exception ex) when (RecordingIntegrityService.IsFileError(ex))
+            {
+                AddLog("ERROR", $"녹화 저장 경로 확인 실패 {ex.Message}");
+                return;
+            }
 
             _storageWindow.Closed += (_, _) =>
             {
@@ -476,6 +487,16 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            try { await InitializeMainAsync(); }
+            finally
+            {
+                if (!_isClosing && !_stoppingMonitor)
+                    _monitor.Start();
+            }
+        }
+
+        private async Task InitializeMainAsync()
+        {
             // VLC 초기화
             try
             {
@@ -797,6 +818,49 @@ namespace VideoMonitor
 
 
 
+        private void OnDiskUpdated(StorageMonitoringResult result)
+        {
+            if (_isClosing || Dispatcher.HasShutdownStarted) return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_isClosing) return;
+                string used = result.UsedPercent is double percent ? $"{percent:F1}%" : "—";
+                DiskStatusText.Foreground = StorageWindow.HealthBrush(result.Status);
+                DiskStatusText.Text = $"디스크  {result.Status}    |    여유 {StorageMonitoringResult.Capacity(result.FreeBytes)}" +
+                    $"    |    최소 {StorageMonitoringResult.Capacity(result.MinimumFreeBytes)}    |    사용률 {used}" +
+                    $"    |    {result.CheckedAt:HH:mm:ss}    {result.ErrorMessage}";
+                DiskStatusText.ToolTip = result.ErrorMessage ?? "저장소 관리 열기";
+            });
+        }
+
+        private async Task WriteMonitoringLogAsync(string level, string message, System.Threading.CancellationToken token)
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                await Dispatcher.InvokeAsync(() => DisplayLog(level, message), DispatcherPriority.Normal, token);
+            if (_databaseService != null)
+                await _databaseService.SaveEventLogAsync(level, message, token);
+        }
+
+        private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (_storageWindow?.IsDeleting == true || _stoppingMonitor)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (!_monitor.IsRunning) return;
+
+            // Closed 이후에는 WPF 디스패처가 종료될 수 있어 종료 로그와 감시 해제를 먼저 기다린다.
+            e.Cancel = true;
+            _stoppingMonitor = true;
+            IsEnabled = false;
+            _storageWindow?.PrepareForShutdown();
+            await Task.Yield();
+            await Task.Run(_monitor.StopAsync);
+            _stoppingMonitor = false;
+            Close();
+        }
+
         // 프로그램 종료 시 DB 리소스 정리
         /*
          * 영상 재생 프로그램에서는 메모리와 네이티브 리소스 관리가 중요
@@ -814,6 +878,7 @@ namespace VideoMonitor
             EventArgs e)
         {
             _isClosing = true;
+            _monitor.ResultUpdated -= OnDiskUpdated;
 
             // 1. 모든 영상 세션 종료
             foreach (var session in _streamSessions.Values)
@@ -968,6 +1033,12 @@ namespace VideoMonitor
             string level,
             string message)
         {
+            DisplayLog(level, message);
+            _ = PersistEventLogSafelyAsync(level, message);
+        }
+
+        private void DisplayLog(string level, string message)
+        {
             EventLogs.Insert(0, new EventLogItem
             {
                 Time = DateTime.Now.ToString(
@@ -981,9 +1052,6 @@ namespace VideoMonitor
             {
                 EventLogs.RemoveAt(EventLogs.Count - 1);
             }
-
-            // DB에 이벤트 로그 저장
-            _ = PersistEventLogSafelyAsync(level, message);
         }
 
         private async Task PersistEventLogSafelyAsync(

@@ -2,13 +2,26 @@
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
+using VideoMonitor.Models;
 using VideoMonitor.Services;
+using static VideoMonitor.Models.StorageMonitoringResult;
 
 namespace VideoMonitor
 {
     public partial class StorageWindow : Window
     {
         private readonly StorageManagementService _storageService;
+        private readonly StorageMonitoringService _monitor;
+        private bool _closed;
+
+        internal void PrepareForShutdown()
+        {
+            IsEnabled = false;
+            if (_retentionWindow != null)
+                _retentionWindow.IsEnabled = false;
+        }
+
+        internal void RequestDiskCheck() => _monitor.CheckNow();
 
         private bool _isRefreshing;
         private bool _refreshPending;
@@ -16,6 +29,7 @@ namespace VideoMonitor
 
         internal Task RefreshAfterDeletionAsync()
         {
+            RequestDiskCheck();
             if (_isRefreshing)
                 _refreshPending = true;
             return RefreshStorageInfoAsync();
@@ -44,7 +58,8 @@ namespace VideoMonitor
         private readonly RecordingIntegrityService? _integrityService;
         private RecordingIntegrityWindow? _integrityWindow;
 
-        public StorageWindow(string recordingPath, DatabaseService? databaseService)
+        internal StorageWindow(string recordingPath, DatabaseService? databaseService,
+            StorageMonitoringService monitor)
         {
             InitializeComponent();
             Closing += (_, e) =>
@@ -52,6 +67,7 @@ namespace VideoMonitor
                 if (IsDeleting)
                     e.Cancel = true;
             };
+            _monitor = monitor;
             _database = databaseService;
             RetentionButton.IsEnabled = databaseService != null;
 
@@ -62,6 +78,68 @@ namespace VideoMonitor
                 _integrityService = new RecordingIntegrityService(databaseService, recordingPath);
             else
                 IntegrityButton.IsEnabled = false;
+
+            _monitor.ResultUpdated += OnDiskUpdated;
+            Closed += (_, _) =>
+            {
+                _closed = true;
+                _monitor.ResultUpdated -= OnDiskUpdated;
+            };
+            RecordingPathText.Text = _storageService.RecordingPath;
+            if (_monitor.LastResult is { } result)
+                ShowDisk(result);
+            else
+                MonitoringText.Text = $"자동 감시 준비 중 · 검사 주기 {_monitor.Interval.TotalSeconds}초";
+        }
+
+        internal static Brush HealthBrush(StorageHealthStatus status) => status switch
+        {
+            StorageHealthStatus.NORMAL => Brushes.LightGreen,
+            StorageHealthStatus.WARNING => Brushes.Gold,
+            StorageHealthStatus.CRITICAL => Brushes.Salmon,
+            _ => Brushes.LightGray
+        };
+
+        private void OnDiskUpdated(StorageMonitoringResult result)
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!_closed) ShowDisk(result);
+            });
+        }
+
+        private void ShowDisk(StorageMonitoringResult result)
+        {
+            string running = _monitor.IsRunning ? "실행 중" : "중지";
+            MonitoringText.Foreground = HealthBrush(result.Status);
+            MonitoringText.Text = $"자동 감시 {running}   ·   {result.Status}   ·   {_monitor.Interval.TotalSeconds}초 주기" +
+                $"   ·   마지막 검사 {result.CheckedAt:HH:mm:ss}";
+            string warning = result.WarningThresholdBytes == null && result.MinimumFreeBytes != null
+                ? "표현 범위 초과" : Capacity(result.WarningThresholdBytes);
+            ThresholdText.Text = $"최소 여유 공간 {Capacity(result.MinimumFreeBytes)}    |    WARNING 기준 {warning}";
+            if (_monitor.LastError is { } lastError)
+            {
+                MonitoringErrorText.Visibility = Visibility.Visible;
+                MonitoringErrorText.Foreground = result.Status == StorageHealthStatus.ERROR
+                    ? Brushes.LightSalmon : Brushes.LightGray;
+                MonitoringErrorText.Text = result.ErrorMessage ??
+                    $"최근 오류 (복구됨) {lastError.CheckedAt:MM-dd HH:mm:ss} · {lastError.ErrorMessage}";
+            }
+
+            DriveNameText.Text = result.DriveName == null ? "드라이브 확인 불가" : $"{result.DriveName} 드라이브 사용 현황";
+            TotalSizeText.Text = result.TotalBytes is long total ? FormatBytes(total) : "—";
+            UsedSizeText.Text = result.UsedBytes is long used ? FormatBytes(used) : "—";
+            FreeSizeText.Text = result.FreeBytes is long free ? FormatBytes(free) : "—";
+            FreeSizeText.Foreground = HealthBrush(result.Status);
+            StorageUsageBar.Value = result.UsedPercent ?? 0;
+            UsagePercentText.Text = result.UsedPercent is double percent ? $"{percent:F1}%" : "—";
+            StorageUsageBar.Foreground = result.UsedPercent switch
+            {
+                >= 90 => Brushes.IndianRed,
+                >= 80 => Brushes.Orange,
+                _ => Brushes.DodgerBlue
+            };
         }
 
         private void IntegrityButton_Click(object sender, RoutedEventArgs e)
@@ -87,6 +165,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            RequestDiskCheck();
             await RefreshStorageInfoAsync();
         }
 
@@ -94,12 +173,13 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            RequestDiskCheck();
             await RefreshStorageInfoAsync();
         }
 
         private async Task RefreshStorageInfoAsync()
         {
-            if (_isRefreshing)
+            if (_closed || _isRefreshing)
                 return;
 
             _isRefreshing = true;
@@ -110,52 +190,17 @@ namespace VideoMonitor
             try
             {
                 var info =
-                    await _storageService.GetStorageInfoAsync();
+                    await _storageService.GetRecordingStatsAsync();
 
-                RecordingPathText.Text = info.RecordingPath;
-
-                DriveNameText.Text =
-                    $"{info.DriveName} 드라이브 사용 현황";
-
-                TotalSizeText.Text =
-                    FormatBytes(info.TotalBytes);
-
-                UsedSizeText.Text =
-                    FormatBytes(info.UsedBytes);
-
-                FreeSizeText.Text =
-                    FormatBytes(info.FreeBytes);
-
+                if (_closed) return;
                 RecordingSizeText.Text =
                     FormatBytes(info.RecordingBytes);
 
                 FileCountText.Text =
                     $"{info.RecordingFileCount:N0}개";
 
-                StorageUsageBar.Value =
-                    info.UsedPercent;
-
-                UsagePercentText.Text =
-                    $"{info.UsedPercent:F1}%";
-
-                if (info.UsedPercent >= 90)
-                {
-                    StorageUsageBar.Foreground =
-                        Brushes.IndianRed;
-                }
-                else if (info.UsedPercent >= 80)
-                {
-                    StorageUsageBar.Foreground =
-                        Brushes.Orange;
-                }
-                else
-                {
-                    StorageUsageBar.Foreground =
-                        Brushes.DodgerBlue;
-                }
-
                 StatusText.Text =
-                    $"마지막 조회: {info.CheckedAt:yyyy-MM-dd HH:mm:ss}";
+                    $"파일 집계: {info.CheckedAt:yyyy-MM-dd HH:mm:ss}";
 
                 if (info.ScanErrorCount > 0)
                 {
@@ -165,6 +210,7 @@ namespace VideoMonitor
             }
             catch (Exception ex)
             {
+                if (_closed) return;
                 StatusText.Text = "저장소 조회 실패";
 
                 MessageBox.Show(
