@@ -11,20 +11,22 @@ namespace VideoMonitor.Services;
 internal sealed class RecordingRetentionService(DatabaseService database, StorageManagementService storage)
 {
     public Task<RecordingRetentionResult> PreviewAsync(RecordingRetentionPolicy policy,
-        Func<string[]> playbackPaths, CancellationToken token) => Task.Run(async () =>
+        Func<string[]> playbackPaths, CancellationToken token, bool automatic = false) => Task.Run(async () =>
     {
         policy.Validate();
         var rows = await database.GetIntegrityRowsAsync(token);
-        return Scan(storage, rows, policy, playbackPaths, token);
+        return Scan(storage, rows, policy, playbackPaths, token, automatic);
     }, token);
 
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
 
     internal static RecordingRetentionResult Scan(StorageManagementService storage,
         List<RecordingIntegrityRow> rows, RecordingRetentionPolicy policy,
-        Func<string[]> playbackPaths, CancellationToken token)
+        Func<string[]> playbackPaths, CancellationToken token, bool automatic = false)
     {
         policy.Validate();
+        if (automatic && rows.Any(r => r.Status is "DELETING" or "DELETE_FAILED"))
+            throw new InvalidOperationException("미완료 삭제 이력 복구 필요");
         string root = Path.TrimEndingDirectorySeparator(storage.RecordingPath);
         CheckLinks(root);
         var exclusions = new Dictionary<string, int>();
@@ -72,7 +74,7 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             else if (row.Status != "COMPLETED" || row.EndedAt == null ||
                      row.EndedAt <= row.StartedAt || row.EndedAt > DateTimeOffset.UtcNow)
                 Skip("미완료 또는 종료 시각 없음");
-            else if (ValidateFile(root, row, path, out var stamp) is string reason)
+            else if (ValidateFile(root, row, path, out var stamp, automatic) is string reason)
                 Skip(reason);
             else
             {
@@ -146,8 +148,13 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
         return !Path.IsPathRooted(relative) && relative.Split('\\')[0] != ".." && !relative.Contains(':');
     }
 
-    internal static string? ValidateFile(string root, RecordingIntegrityRow row, string path, out string stamp)
+    internal static string? ValidateFile(string root, RecordingIntegrityRow row, string path, out string stamp,
+        bool automatic = false)
     {
+        string Inconsistent(string detail) => automatic
+            ? throw new InvalidDataException($"DB·파일 불일치 또는 확인 불가 · #{row.RecordingId} {detail} · 복구 필요")
+            : detail;
+
         stamp = "";
         try
         {
@@ -165,19 +172,19 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             return CheckSize(RandomAccess.GetLength(handle), row.FileSizeBytes) switch
             {
                 IntegrityStatus.NORMAL => null,
-                IntegrityStatus.EMPTY => "0바이트",
-                _ => "크기 불일치 또는 DB 크기 없음"
+                IntegrityStatus.EMPTY => Inconsistent("0바이트"),
+                _ => Inconsistent("크기 불일치 또는 DB 크기 없음")
             };
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return "파일 누락";
+            return Inconsistent("파일 누락");
         }
         catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
         {
             return "녹화 중 또는 공유 위반";
         }
-        catch (Exception ex) when (IsFileError(ex)) { return "접근 오류 또는 연결 경로"; }
+        catch (Exception ex) when (IsFileError(ex)) { return Inconsistent("접근 오류 또는 연결 경로"); }
     }
 
     internal static bool IsPlainDirectory(SafeFileHandle handle) =>

@@ -96,7 +96,11 @@ internal sealed class RecordingFileGuard : IDisposable
             throw new IOException("삭제 요청 후 같은 경로에 파일이 존재합니다.");
     }
 
-    private static IOException Error() => new(new Win32Exception(Marshal.GetLastWin32Error()).Message);
+    private static IOException Error()
+    {
+        int code = Marshal.GetLastWin32Error();
+        return new IOException(new Win32Exception(code).Message, unchecked((int)0x80070000) | code);
+    }
 
     public void Dispose()
     {

@@ -8,6 +8,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Npgsql;
 using VideoMonitor.Models;
 
@@ -17,8 +20,25 @@ namespace VideoMonitor.Services
     {
         private readonly NpgsqlDataSource _dataSource;
 
-        public DatabaseService(string connectionString)
+        private readonly string _automaticSettings;
+
+        public DatabaseService(string connectionString) : this(connectionString,
+            Environment.GetEnvironmentVariable("VIDEOMONITOR_RECORDINGS") ?? @"C:\VideoMonitor\Recordings",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VideoMonitor"))
         {
+        }
+
+        internal DatabaseService(string connectionString, string recordingPath, string settingsDirectory)
+        {
+            var builder = new NpgsqlConnectionStringBuilder(connectionString);
+            // 비밀번호를 포함하지 않는다. 다른 DB·스키마·저장소의 삭제 승인을 공유하지 않는다.
+            var scope = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                builder.Host, builder.Port, builder.Database, builder.Username, builder.SearchPath,
+                Root = Path.GetFullPath(recordingPath)
+            });
+            _automaticSettings = Path.Combine(settingsDirectory,
+                $"retention-{Convert.ToHexString(SHA256.HashData(scope))}.json");
             _dataSource = NpgsqlDataSource.Create(connectionString);
         }
 
@@ -467,36 +487,74 @@ namespace VideoMonitor.Services
                 FROM recording_retention_policy WHERE singleton;
                 """;
             await using var command = connection == null ? _dataSource.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
-            await using var reader = await command.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token))
+            await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+            if (!await reader.ReadAsync(token).ConfigureAwait(false))
                 return new();
 
             var policy = new RecordingRetentionPolicy(reader.GetBoolean(0), reader.GetInt32(1),
                 reader.GetBoolean(2), reader.GetInt64(3), reader.GetFieldValue<DateTimeOffset>(4));
             policy.Validate();
+            try
+            {
+                await using var stream = new FileStream(_automaticSettings, FileMode.Open, FileAccess.Read,
+                    FileShare.Read | FileShare.Delete, 4096, useAsync: true);
+                var local = await JsonSerializer.DeserializeAsync<RecordingRetentionPolicy>(stream, cancellationToken: token)
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidDataException("자동 정리 설정을 읽을 수 없습니다.");
+                // 기존 DB 정책을 다른 클라이언트에서 저장한 경우 종전 자동 삭제 승인을 무효화한다.
+                if (local.UpdatedAt == policy.UpdatedAt && local.AgeEnabled == policy.AgeEnabled &&
+                    local.Days == policy.Days && local.SpaceEnabled == policy.SpaceEnabled &&
+                    local.MinimumGb == policy.MinimumGb)
+                {
+                    local.Validate();
+                    return local;
+                }
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
             return policy;
         }
 
         internal async Task<DateTimeOffset> SaveRetentionPolicyAsync(RecordingRetentionPolicy policy)
         {
             policy.Validate();
-            await using var command = _dataSource.CreateCommand("""
+            await using var connection = await _dataSource.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await using var command = new NpgsqlCommand("""
                 INSERT INTO recording_retention_policy (age_enabled, days, space_enabled, minimum_gb)
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (singleton) DO UPDATE SET
                     age_enabled = EXCLUDED.age_enabled, days = EXCLUDED.days,
                     space_enabled = EXCLUDED.space_enabled, minimum_gb = EXCLUDED.minimum_gb,
-                    updated_at = CURRENT_TIMESTAMP
+                    updated_at = GREATEST(clock_timestamp(), recording_retention_policy.updated_at + interval '1 microsecond')
                 RETURNING updated_at;
-                """);
+                """, connection);
             command.Parameters.AddWithValue(policy.AgeEnabled);
             command.Parameters.AddWithValue(policy.Days);
             command.Parameters.AddWithValue(policy.SpaceEnabled);
             command.Parameters.AddWithValue(policy.MinimumGb);
-            await using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync())
-                throw new InvalidOperationException("정책 저장 결과가 없습니다.");
-            return reader.GetFieldValue<DateTimeOffset>(0);
+            DateTimeOffset updated;
+            await using (var reader = await command.ExecuteReaderAsync())
+            {
+                if (!await reader.ReadAsync())
+                    throw new InvalidOperationException("정책 저장 결과가 없습니다.");
+                updated = reader.GetFieldValue<DateTimeOffset>(0);
+            }
+
+            // DB 저장과 같은 잠금 구간에서 원자적으로 교체한다. 커밋 실패 시 버전 불일치로 자동 삭제가 차단된다.
+            if (policy.AutoEnabled || policy.AutoAge || policy.AutoSpace ||
+                policy.IntervalMinutes != 60 || policy.RetryMinutes != 5 || policy.MaxFiles != 100 || policy.MaxGb != 10)
+            {
+                await Task.Run(async () =>
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(_automaticSettings)!);
+                    var temp = _automaticSettings + $".{Guid.NewGuid():N}.tmp";
+                    await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(policy with { UpdatedAt = updated }));
+                    File.Move(temp, _automaticSettings, true);
+                });
+            }
+            await transaction.CommitAsync();
+            return updated;
         }
 
         public ValueTask DisposeAsync()
