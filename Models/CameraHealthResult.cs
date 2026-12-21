@@ -1,0 +1,28 @@
+namespace VideoMonitor.Models;
+
+public enum CameraHealthStatus { STOPPED, CONNECTING, ONLINE, BUFFERING, STALLED, OFFLINE, ERROR }
+
+public sealed record CameraHealthResult(
+    string CameraId, string CameraName, long SessionId, CameraHealthStatus Status,
+    CameraHealthStatus? PreviousStatus, bool IsMonitoring, bool IsConnectionRequested,
+    DateTimeOffset? ConnectionStartedAt, DateTimeOffset? LastPlayingAt,
+    DateTimeOffset? LastStreamActivityAt, DateTimeOffset LastStatusChangedAt,
+    DateTimeOffset? LastCheckedAt, DateTimeOffset? FailureStartedAt, TimeSpan? FailureDuration,
+    string? LastErrorMessage, int ConsecutiveFailureCount)
+{
+    public bool IsFault => Status is CameraHealthStatus.STALLED or CameraHealthStatus.OFFLINE or CameraHealthStatus.ERROR;
+
+    public string DurationText => IsFault && FailureDuration is { } duration
+        ? $"{(int)duration.TotalHours:00}:{duration:mm\\:ss}" : "";
+
+    public string StatusText => Status switch
+    {
+        CameraHealthStatus.CONNECTING => "연결 중",
+        CameraHealthStatus.ONLINE => "정상 연결",
+        CameraHealthStatus.BUFFERING => "버퍼링",
+        CameraHealthStatus.STALLED => "영상 진행 중단 의심",
+        CameraHealthStatus.OFFLINE => "연결 끊김",
+        CameraHealthStatus.ERROR => "스트림 오류",
+        _ => "연결 중지"
+    };
+}

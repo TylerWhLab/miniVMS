@@ -42,6 +42,13 @@ namespace VideoMonitor.Models
             set => SetField(ref _rtspUrl, value);
         }
 
+        private CameraHealthResult? _health;
+        public CameraHealthResult? Health
+        {
+            get => _health;
+            internal set => SetField(ref _health, value);
+        }
+
         // TreeView에 표시할 이름
         public string DisplayName => $"{CameraId} | {Name}";
 

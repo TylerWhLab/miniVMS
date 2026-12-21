@@ -224,8 +224,37 @@
                             <!-- 개별 카메라 -->
                             <DataTemplate DataType="{x:Type models:Camera}">
 
-                                <TextBlock Text="{Binding DisplayName}"
-                                    Foreground="#E5E7EB"/>
+                                <StackPanel Margin="0,3,0,5" Width="166">
+                                    <TextBlock Text="{Binding DisplayName}" ToolTip="{Binding DisplayName}"
+                                               TextTrimming="CharacterEllipsis" Foreground="#E5E7EB"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                        <TextBlock FontSize="11" FontWeight="SemiBold"
+                                                   Text="{Binding Health.Status, FallbackValue=STOPPED, TargetNullValue=STOPPED}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="#94A3B8"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Health.Status}" Value="ONLINE">
+                                                            <Setter Property="Foreground" Value="#86EFAC"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Health.Status}" Value="CONNECTING">
+                                                            <Setter Property="Foreground" Value="#7DD3FC"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Health.Status}" Value="BUFFERING">
+                                                            <Setter Property="Foreground" Value="#FACC15"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Health.IsFault}" Value="True">
+                                                            <Setter Property="Foreground" Value="#FCA5A5"/>
+                                                            <Setter Property="ToolTip" Value="{Binding Health.LastErrorMessage}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="{Binding Health.DurationText}" FontSize="11"
+                                                   Margin="8,0,0,0" Foreground="#FCA5A5"/>
+                                    </StackPanel>
+                                </StackPanel>
 
                             </DataTemplate>
 
@@ -295,7 +324,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock Text="CAM-01 | 정문"
+                                <TextBlock x:Name="Cam01Title" Text="CAM-01 | 미등록" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -316,7 +345,7 @@
 
                                     <TextBlock x:Name="Cam01StatusText"
                                    Grid.Column="0"
-                                   Text="상태: 연결 대기"
+                                   Text="●  연결 중지"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
@@ -355,7 +384,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock Text="CAM-02 | 후문"
+                                <TextBlock x:Name="Cam02Title" Text="CAM-02 | 미등록" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -376,7 +405,7 @@
 
                                     <TextBlock x:Name="Cam02StatusText"
                                            Grid.Column="0"
-                                   Text="상태: 연결 대기"
+                                   Text="●  연결 중지"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
@@ -415,7 +444,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock Text="CAM-03 | 주차장"
+                                <TextBlock x:Name="Cam03Title" Text="CAM-03 | 미등록" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -436,7 +465,7 @@
 
                                     <TextBlock x:Name="Cam03StatusText"
                                            Grid.Column="0"
-                                   Text="상태: 연결 대기"
+                                   Text="●  연결 중지"
                                    Foreground="#94A3B8"
                                    VerticalAlignment="Center"
                                    Margin="10,0"
@@ -475,7 +504,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock Text="CAM-04 | 로비"
+                                <TextBlock x:Name="Cam04Title" Text="CAM-04 | 미등록" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -496,7 +525,7 @@
 
                                     <TextBlock x:Name="Cam04StatusText"
                                     Grid.Column="0"
-                                    Text="상태: 연결 대기"
+                                    Text="●  연결 중지"
                                     Foreground="#94A3B8"
                                     VerticalAlignment="Center"
                                     Margin="10,0"
@@ -530,11 +559,12 @@
 
                     <DockPanel>
 
-                        <TextBlock DockPanel.Dock="Top"
-                                   Text="EVENT LOG"
-                                   FontSize="14"
-                                   FontWeight="Bold"
-                                   Margin="0,0,0,10"/>
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                            <TextBlock Text="EVENT LOG" FontSize="14" FontWeight="Bold"/>
+                            <TextBlock x:Name="CameraSummaryText" Foreground="#CBD5E1"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Text="카메라 등록 0    감시 0    정상 0    연결 중 0    버퍼링 0    장애 0    중지 0"/>
+                        </DockPanel>
 
 
                         <DataGrid ItemsSource="{Binding EventLogs}"
