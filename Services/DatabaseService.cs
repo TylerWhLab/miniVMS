@@ -404,7 +404,8 @@ namespace VideoMonitor.Services
         // 이벤트 로그 저장
         public async Task SaveEventLogAsync(
             string level,
-            string message)
+            string message,
+            System.Threading.CancellationToken token = default)
         {
             const string sql = """
                 INSERT INTO event_logs(level, message)
@@ -416,7 +417,7 @@ namespace VideoMonitor.Services
             command.Parameters.AddWithValue(level);
             command.Parameters.AddWithValue(message);
 
-            await command.ExecuteNonQueryAsync();
+            await command.ExecuteNonQueryAsync(token);
         }
 
         // 최근 이벤트 로그 조회
@@ -458,15 +459,16 @@ namespace VideoMonitor.Services
         internal ValueTask<NpgsqlConnection> OpenDeletionConnectionAsync() =>
             _dataSource.OpenConnectionAsync();
 
-        internal async Task<RecordingRetentionPolicy> LoadRetentionPolicyAsync(NpgsqlConnection? connection = null)
+        internal async Task<RecordingRetentionPolicy> LoadRetentionPolicyAsync(
+            NpgsqlConnection? connection = null, System.Threading.CancellationToken token = default)
         {
             const string sql = """
                 SELECT age_enabled, days, space_enabled, minimum_gb, updated_at
                 FROM recording_retention_policy WHERE singleton;
                 """;
             await using var command = connection == null ? _dataSource.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
-            await using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync())
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token))
                 return new();
 
             var policy = new RecordingRetentionPolicy(reader.GetBoolean(0), reader.GetInt32(1),
