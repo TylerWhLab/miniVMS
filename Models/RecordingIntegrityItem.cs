@@ -1,7 +1,8 @@
 namespace VideoMonitor.Models
 {
     internal sealed record RecordingIntegrityRow(
-        string CameraId, string FilePath, long? FileSizeBytes, string Status);
+        string CameraId, string FilePath, long? FileSizeBytes, string Status,
+        long RecordingId, DateTimeOffset StartedAt, DateTimeOffset? EndedAt);
 
     internal enum IntegrityStatus
     {

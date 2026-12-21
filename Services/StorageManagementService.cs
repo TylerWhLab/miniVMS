@@ -14,6 +14,11 @@ namespace VideoMonitor.Services
             _recordingPath = Path.GetFullPath(recordingPath);
         }
 
+        internal string RecordingPath => _recordingPath;
+
+        internal long GetFreeBytes() =>
+            new DriveInfo(Path.GetPathRoot(_recordingPath)!).TotalFreeSpace;
+
         public Task<StorageInfo> GetStorageInfoAsync()
         {
             return Task.Run(GetStorageInfo);

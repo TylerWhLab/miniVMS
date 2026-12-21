@@ -1,0 +1,209 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+using VideoMonitor.Models;
+using static VideoMonitor.Services.RecordingIntegrityService;
+
+namespace VideoMonitor.Services;
+
+internal sealed class RecordingRetentionService(DatabaseService database, StorageManagementService storage)
+{
+    public Task<RecordingRetentionResult> PreviewAsync(RecordingRetentionPolicy policy,
+        Func<string[]> playbackPaths, CancellationToken token) => Task.Run(async () =>
+    {
+        policy.Validate();
+        var rows = await database.GetIntegrityRowsAsync(token);
+        return Scan(storage, rows, policy, playbackPaths, token);
+    }, token);
+
+    private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+
+    internal static RecordingRetentionResult Scan(StorageManagementService storage,
+        List<RecordingIntegrityRow> rows, RecordingRetentionPolicy policy,
+        Func<string[]> playbackPaths, CancellationToken token)
+    {
+        policy.Validate();
+        string root = Path.TrimEndingDirectorySeparator(storage.RecordingPath);
+        CheckLinks(root);
+        var exclusions = new Dictionary<string, int>();
+        void Skip(string reason) => exclusions[reason] = exclusions.GetValueOrDefault(reason) + 1;
+
+        var registered = new Dictionary<string, RecordingIntegrityRow>(Paths);
+        var duplicates = new HashSet<string>(Paths);
+        var duplicateIds = rows.GroupBy(r => r.RecordingId).Where(g => g.Count() > 1)
+            .Select(g => g.Key).ToHashSet();
+
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                string path = NormalizePath(root, row.FilePath);
+                if (!registered.TryAdd(path, row))
+                    duplicates.Add(path);
+            }
+            catch (Exception ex) when (IsFileError(ex)) { Skip("잘못된 경로"); }
+        }
+
+        // DB 미등록 파일은 통계에만 포함한다. 디렉터리 열거 실패는 검사 실패로 전달한다.
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true, IgnoreInaccessible = false,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+        foreach (string file in Directory.EnumerateFiles(root, "*.mp4", options))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!registered.ContainsKey(file))
+                Skip("DB 미등록 또는 녹화 중");
+        }
+
+        var eligible = new List<RecordingIntegrityRow>();
+        foreach (var (path, row) in registered)
+        {
+            token.ThrowIfCancellationRequested();
+            if (duplicates.Contains(path) || duplicateIds.Contains(row.RecordingId))
+                Skip("중복 경로 또는 ID");
+            else if (row.Status != "COMPLETED" || row.EndedAt == null)
+                Skip("미완료 또는 종료 시각 없음");
+            else if (ValidateFile(root, row, path) is string reason)
+                Skip(reason);
+            else
+                eligible.Add(row with { FilePath = path });
+        }
+
+        var ordered = eligible.OrderBy(r => r.EndedAt).ThenBy(r => r.RecordingId).ToList();
+        var playing = playbackPaths().Select(p => NormalizePath(root, p)).ToHashSet(Paths);
+        ordered.RemoveAll(row =>
+        {
+            if (!playing.Contains(row.FilePath))
+                return false;
+            Skip("재생 중 또는 일시 정지");
+            return true;
+        });
+        return SelectCandidates(ordered, policy, storage.GetFreeBytes(), DateTimeOffset.UtcNow, exclusions, token);
+    }
+
+    internal static RecordingRetentionResult SelectCandidates(List<RecordingIntegrityRow> ordered,
+        RecordingRetentionPolicy policy, long free, DateTimeOffset now,
+        Dictionary<string, int> exclusions, CancellationToken token)
+    {
+        long minimum = checked(policy.MinimumGb * RecordingRetentionPolicy.Gb);
+        long recovered = 0;
+        var cutoff = now.AddDays(-policy.Days);
+        var candidates = new List<RecordingDeletionCandidate>();
+
+        // 종료순이므로 만료 파일이 항상 먼저 온다. 부족분을 채우는 구간까지만 BOTH이다.
+        foreach (var row in ordered)
+        {
+            token.ThrowIfCancellationRequested();
+            var end = row.EndedAt!.Value;
+            bool expired = policy.AgeEnabled && end < cutoff;
+            bool needed = policy.SpaceEnabled && recovered < minimum - free;
+            if (!expired && !needed)
+                continue;
+
+            var reason = expired && needed ? RetentionReason.BOTH :
+                expired ? RetentionReason.EXPIRED : RetentionReason.LOW_DISK_SPACE;
+            long size = row.FileSizeBytes!.Value;
+            recovered = checked(recovered + size);
+            candidates.Add(new(row.RecordingId, row.CameraId, row.FilePath,
+                row.StartedAt.ToLocalTime(), end.ToLocalTime(), size, reason, (now - end).Days));
+        }
+        return new(now.ToLocalTime(), free, minimum, recovered, candidates, exclusions);
+    }
+
+    private static string NormalizePath(string root, string input)
+    {
+        string path = Path.GetFullPath(input);
+        // Windows 8.3 별칭도 일반 경로와 같은 참조로 집계한다.
+        if (path.Contains('~') && IsInside(root, path))
+        {
+            CheckLinks(path);
+            var expanded = new StringBuilder(32768);
+            uint length = GetLongPathName(path, expanded, (uint)expanded.Capacity);
+            if (length == 0 || length >= expanded.Capacity)
+                throw new IOException("긴 경로 확인 실패");
+            path = expanded.ToString();
+        }
+        return path;
+    }
+
+    private static bool IsInside(string root, string path)
+    {
+        string relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathRooted(relative) && relative.Split('\\')[0] != ".." && !relative.Contains(':');
+    }
+
+    internal static string? ValidateFile(string root, RecordingIntegrityRow row, string path)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(row.FilePath) || row.FilePath.Split('/', '\\').Contains("..")
+                || !Path.GetExtension(path).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+                return "잘못된 경로 또는 MP4 아님";
+
+            if (!IsInside(root, path))
+                return "저장소 외부 또는 잘못된 경로";
+
+            CheckLinks(path);
+            // FFmpeg가 쓰기 핸들을 유지하는 동안 공유 위반으로 열리지 않는다.
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!GetFileInformationByHandle(handle, out var info) || info.Links != 1)
+                return "다중 하드 링크 또는 파일 정보 확인 실패";
+
+            var actual = new StringBuilder(path.Length + 5);
+            uint length = GetFinalPathNameByHandle(handle, actual, (uint)actual.Capacity, 0);
+            if (length == 0 || length >= actual.Capacity || !Paths.Equals(actual.ToString(), @"\\?\" + path))
+                return "실제 경로 불일치 또는 확인 실패";
+
+            return CheckSize(RandomAccess.GetLength(handle), row.FileSizeBytes) switch
+            {
+                IntegrityStatus.NORMAL => null,
+                IntegrityStatus.EMPTY => "0바이트",
+                _ => "크기 불일치 또는 DB 크기 없음"
+            };
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return "파일 누락";
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
+        {
+            return "녹화 중 또는 공유 위반";
+        }
+        catch (Exception ex) when (IsFileError(ex)) { return "접근 오류 또는 연결 경로"; }
+    }
+
+    private static void CheckLinks(string path)
+    {
+        int start = Path.GetPathRoot(path)!.Length;
+        foreach (string component in path[start..].Split('\\'))
+        {
+            start += component.Length;
+            if ((File.GetAttributes(path[..start]) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("연결 경로는 검사할 수 없습니다.");
+            start++;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint GetLongPathName(string path, StringBuilder expanded, uint capacity);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path,
+        uint capacity, uint flags);
+}

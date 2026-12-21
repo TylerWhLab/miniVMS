@@ -43,9 +43,7 @@ namespace VideoMonitor.Services
                     using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
                         FileShare.ReadWrite | FileShare.Delete);
                     long size = RandomAccess.GetLength(file);
-                    var status = size == 0 ? EMPTY :
-                        row.FileSizeBytes == null ? ERROR :
-                        size != row.FileSizeBytes ? SIZE_MISMATCH : NORMAL;
+                    var status = CheckSize(size, row.FileSizeBytes);
 
                     result.Add(new(status, path, row.CameraId, row.FileSizeBytes, size,
                         status == ERROR ? "DB 파일 크기 정보 없음" : null));
@@ -126,7 +124,11 @@ namespace VideoMonitor.Services
             }
         }
 
-        private static bool IsFileError(Exception ex) =>
+        internal static IntegrityStatus CheckSize(long size, long? expected) =>
+            size == 0 ? EMPTY : expected == null ? ERROR :
+            size != expected ? SIZE_MISMATCH : NORMAL;
+
+        internal static bool IsFileError(Exception ex) =>
             ex is IOException or UnauthorizedAccessException or SecurityException
                 or ArgumentException or NotSupportedException;
     }
