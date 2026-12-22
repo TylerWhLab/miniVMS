@@ -19,6 +19,7 @@ internal sealed class CameraWatchdogService(TimeProvider? clock = null)
         new UnboundedChannelOptions { SingleReader = true });
     private CancellationTokenSource? _source;
     private Task _worker = Task.CompletedTask;
+    internal bool IsRunning { get { lock (_sync) return !_stopping && !_worker.IsCompleted; } }
     private bool _stopping;
     private long _generation;
 

@@ -42,8 +42,28 @@ namespace VideoMonitor.Services
             var key = Convert.ToHexString(SHA256.HashData(scope));
             _automaticSettings = Path.Combine(settingsDirectory, $"retention-{key}.json");
             _reconnectSettings = Path.Combine(settingsDirectory, $"reconnect-{key}.json");
-            _dataSource = NpgsqlDataSource.Create(connectionString);
+            if (builder.Timeout == 0) builder.Timeout = 15;
+            if (builder.CommandTimeout == 0) builder.CommandTimeout = 30;
+            _dataSource = NpgsqlDataSource.Create(builder.ConnectionString);
         }
+
+        internal async Task<bool> CheckConnectionAsync(CancellationToken token)
+        {
+            await using var command = _dataSource.CreateCommand("SELECT 1");
+            command.CommandTimeout = 3;
+            return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is 1;
+        }
+
+        internal static string SafeLog(string message) =>
+            System.Text.RegularExpressions.Regex.Replace(message,
+                @"(?i)rtsps?://\S+|\b(?:password|pwd|token|access_token)\s*=[^\r\n]*", "[가림]");
+
+        internal static string FailureReason(Exception ex) => ex switch
+        {
+            PostgresException pg => $"PostgreSQL 오류 ({pg.SqlState})",
+            NpgsqlException => "PostgreSQL 연결 또는 명령 실행 실패",
+            _ => SafeLog(ex.Message)
+        };
 
         internal async Task<CameraReconnectPolicy> LoadReconnectPolicyAsync()
         {
@@ -465,7 +485,7 @@ namespace VideoMonitor.Services
             await using var command = _dataSource.CreateCommand(sql);
 
             command.Parameters.AddWithValue(level);
-            command.Parameters.AddWithValue(message);
+            command.Parameters.AddWithValue(SafeLog(message));
 
             await command.ExecuteNonQueryAsync(token);
         }
@@ -499,7 +519,7 @@ namespace VideoMonitor.Services
 
                     Level = reader.GetString(1),
 
-                    Message = reader.GetString(2)
+                    Message = SafeLog(reader.GetString(2))
                 });
             }
 
@@ -625,6 +645,7 @@ namespace VideoMonitor.Services
             Recording recording)
         {
             const string sql = """
+        WITH inserted AS (
         INSERT INTO recordings
         (
             camera_id,
@@ -640,7 +661,14 @@ namespace VideoMonitor.Services
         (
             $1, $2, $3, $4, $5, $6, $7, $8
         )
-        RETURNING recording_id;
+        ON CONFLICT (file_path) DO NOTHING
+        RETURNING recording_id)
+        SELECT recording_id FROM inserted
+        UNION ALL
+        SELECT recording_id FROM recordings
+        WHERE camera_id = $1 AND file_path = $2 AND started_at = $3 AND ended_at = $4
+          AND duration_seconds = $5 AND file_size_bytes = $6 AND status = $7
+          AND error_message IS NOT DISTINCT FROM $8;
         """;
 
             await using var command =

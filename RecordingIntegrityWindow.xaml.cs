@@ -59,7 +59,7 @@ namespace VideoMonitor
             }
             catch (Exception ex)
             {
-                StatusText.Text = $"검사 실패: {ex.Message}";
+                StatusText.Text = $"검사 실패: {DatabaseService.FailureReason(ex)}";
             }
             finally
             {

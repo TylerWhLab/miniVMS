@@ -81,7 +81,7 @@ internal sealed class StorageMonitoringService(
 
                 try { await CheckAsync(token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
-                catch (Exception ex) { Trace.TraceError($"디스크 감시 오류 {ex.Message}"); }
+                catch (Exception ex) { Trace.TraceError($"디스크 감시 오류 {DatabaseService.FailureReason(ex)}"); }
 
                 await Task.WhenAny(tick, request);
                 if (tick.IsCompleted)
@@ -141,7 +141,7 @@ internal sealed class StorageMonitoringService(
         StorageInfo? disk = null;
         string? diskError = null;
         try { disk = readDisk(); }
-        catch (Exception ex) { diskError = ex.Message; }
+        catch (Exception ex) { diskError = DatabaseService.FailureReason(ex); }
 
         RecordingRetentionPolicy? policy = null;
         try
@@ -154,7 +154,7 @@ internal sealed class StorageMonitoringService(
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            Trace.TraceError($"보존 정책 조회 실패 {ex.Message}");
+            Trace.TraceError($"보존 정책 조회 실패 {DatabaseService.FailureReason(ex)}");
         }
 
         token.ThrowIfCancellationRequested();
@@ -167,11 +167,11 @@ internal sealed class StorageMonitoringService(
         if (policy != null) _enabled = policy.SpaceEnabled;
 
         try { ResultUpdated?.Invoke(current); }
-        catch (Exception ex) { Trace.TraceError(ex.Message); }
+        catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
         if (changed)
         {
             try { StatusChanged?.Invoke(previous, current); }
-            catch (Exception ex) { Trace.TraceError(ex.Message); }
+            catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
         }
 
         if (previous == null)
@@ -209,6 +209,6 @@ internal sealed class StorageMonitoringService(
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             await writeLog(level, message, timeout.Token);
         }
-        catch (Exception ex) { Trace.TraceError($"디스크 감시 로그 저장 실패 {ex.Message}"); }
+        catch (Exception ex) { Trace.TraceError($"디스크 감시 로그 저장 실패 {DatabaseService.FailureReason(ex)}"); }
     }
 }

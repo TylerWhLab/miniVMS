@@ -26,6 +26,8 @@ namespace VideoMonitor
 
         private readonly List<PlaybackChannel> _channels = [];
         private readonly List<MediaPlayer> _players = [];
+        internal int PlayerCount => _players.Count;
+        internal int ProtectedFileCount => _channels.Count(c => c.ProtectedPath != null);
         private readonly MultiChannelPlaybackService _multi;
         private readonly VideoView[] _views;
         private readonly TextBlock[] _titles, _details;
@@ -35,7 +37,7 @@ namespace VideoMonitor
         private CancellationTokenSource? _search;
         private Task _searchTask = Task.CompletedTask;
         private int _searchVersion;
-        private bool _ready, _isDisposed, _allowClose, _singlePaused, _quad = true;
+        private bool _ready, _isDisposed, _singlePaused, _quad = true;
         private Task? _shutdown;
         private bool Multi => MultiMode.IsChecked == true;
 
@@ -552,20 +554,17 @@ namespace VideoMonitor
         // 창 종료 및 VLC 리소스 정리
         private async void RecordingWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
-            if (_allowClose) return;
             e.Cancel = true;
-            if (_shutdown != null) return;
-            IsEnabled = false;
-            await ShutdownAsync();
-            _allowClose = true;
-            Close();
+            if (_shutdown == null) await ShutdownAsync();
         }
 
+        // 직접 닫기와 메인 창 종료가 겹쳐도 실제 Closed까지 같은 작업을 기다린다.
         internal Task ShutdownAsync() => _shutdown ??= ReleasePlaybackAsync();
 
         private async Task ReleasePlaybackAsync()
         {
             _isDisposed = true;
+            IsEnabled = false;
             _positionTimer.Stop();
             _positionTimer.Tick -= PositionTimer_Tick;
             _multi.StatusChanged -= ShowStatus;
@@ -573,20 +572,42 @@ namespace VideoMonitor
             _searchVersion++;
             _search?.Cancel();
             var drain = _multi.ShutdownAsync();
+            // 첫 Closing 처리가 끝난 뒤에만 Close를 다시 호출한다.
             await Task.Yield();
-            await _searchTask;
-            await drain;
+            try
+            {
+                await Task.WhenAll(_searchTask, drain);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"재생 작업 종료 실패 {ex.GetType().Name}");
+            }
+
             foreach (var view in _views)
             {
-                view.MediaPlayer = null;
-                view.Dispose();
+                TryRelease(() => view.MediaPlayer = null);
+                TryRelease(view.Dispose);
             }
             await Task.Run(() =>
             {
-                foreach (var player in _players) player.Dispose();
+                foreach (var player in _players) TryRelease(player.Dispose);
             });
+            _players.Clear();
+            _channels.Clear();
             await Task.WhenAll(_logs);
             // 실시간 관제와 공유하는 LibVLC와 DatabaseService는 MainWindow가 소유한다.
+            Closing -= RecordingWindow_Closing;
+            Close();
+        }
+
+        // 한 채널의 해제 오류가 나머지 채널의 해제를 막지 않도록 한다.
+        private static void TryRelease(Action release)
+        {
+            try { release(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"재생 리소스 해제 실패 {ex.GetType().Name}");
+            }
         }
     }
 }

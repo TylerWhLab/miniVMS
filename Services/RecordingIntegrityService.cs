@@ -51,6 +51,12 @@ namespace VideoMonitor.Services
                 {
                     string path = Path.GetFullPath(row.FilePath);
                     registered.Add(path);
+                    if (row.Status is "ERROR" or "INTERRUPTED" or "RECORDING")
+                    {
+                        result.Add(new(ERROR, path, row.CameraId, row.FileSizeBytes, null,
+                            $"DB 상태 {row.Status} · 녹화 진행 또는 종료 여부 확인 필요"));
+                        continue;
+                    }
                     if (row.Status != "COMPLETED")
                     {
                         result.Skipped++;

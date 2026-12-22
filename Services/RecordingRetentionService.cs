@@ -230,7 +230,7 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
     private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int type,
         out BasicInfo info, uint size);
 
-    private static void CheckLinks(string path)
+    internal static void CheckLinks(string path)
     {
         int start = Path.GetPathRoot(path)!.Length;
         foreach (string component in path[start..].Split('\\'))

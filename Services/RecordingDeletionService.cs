@@ -25,7 +25,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
     private async Task LogAsync(string level, string message)
     {
         try { await database.SaveEventLogAsync(level, message); }
-        catch (Exception ex) { System.Diagnostics.Trace.TraceError($"{message} / 로그 실패 {ex.Message}"); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceError($"{DatabaseService.SafeLog(message)} / 로그 실패 {DatabaseService.FailureReason(ex)}"); }
     }
 
     private long? Free()
@@ -71,7 +71,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         }
         catch (Exception ex)
         {
-            outcome = new(item.RecordingId, item.FilePath, RECOVERY_REQUIRED, $"처리 상태 확인 필요 {ex.Message}");
+            outcome = new(item.RecordingId, item.FilePath, RECOVERY_REQUIRED, $"처리 상태 확인 필요 {DatabaseService.FailureReason(ex)}");
         }
         string prefix = trigger == null ? "" : $"자동 {trigger} ";
         await LogAsync(outcome.Status switch { SUCCESS => "INFO", SKIPPED => "WARNING", _ => "ERROR" },
@@ -198,7 +198,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                     (automatic && safeToContinue?.Invoke() != true))
                     skip = "정책 변경 또는 여유 공간 확보 완료";
             }
-            catch (Exception ex) when (!automatic && RecordingIntegrityService.IsFileError(ex)) { skip = ex.Message; }
+            catch (Exception ex) when (!automatic && RecordingIntegrityService.IsFileError(ex)) { skip = DatabaseService.FailureReason(ex); }
 
             if (skip != null)
             {
@@ -216,26 +216,26 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         catch (Exception ex)
         {
             if (ex is NpgsqlException || (claimAttempted && ex is not IOException))
-                await LogAsync("ERROR", $"삭제 DB 조회·갱신 실패 #{id} {ex.Message}");
+                await LogAsync("ERROR", $"삭제 DB 조회·갱신 실패 #{id} {DatabaseService.FailureReason(ex)}");
             if (!claimAttempted && ex is IOException { HResult: unchecked((int)0x80070020) })
                 return Outcome(SKIPPED, "녹화·재생 중 또는 파일 공유 위반");
             if (!claimAttempted)
-                return Outcome(automatic ? RECOVERY_REQUIRED : ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
+                return Outcome(automatic ? RECOVERY_REQUIRED : ex is NpgsqlException ? FAILED : SKIPPED, DatabaseService.FailureReason(ex));
             if (claimed)
             {
                 try
                 {
-                    var state = await RecoverOneAsync(id, ex.Message);
+                    var state = await RecoverOneAsync(id, DatabaseService.FailureReason(ex));
                     await LogAsync(state == "COMPLETED" ? "WARNING" : "ERROR", $"삭제 오류 후 복구 #{id} {state}");
                     if (state == "COMPLETED")
-                        return Outcome(automatic || deletionAttempted || ex is NpgsqlException ? FAILED : SKIPPED, ex.Message);
+                        return Outcome(automatic || deletionAttempted || ex is NpgsqlException ? FAILED : SKIPPED, DatabaseService.FailureReason(ex));
                 }
                 catch (Exception error)
                 {
-                    await LogAsync("ERROR", $"삭제 DB 복구 실패 #{id} {error.Message}");
+                    await LogAsync("ERROR", $"삭제 DB 복구 실패 #{id} {DatabaseService.FailureReason(error)}");
                 }
             }
-            return Outcome(RECOVERY_REQUIRED, $"삭제 또는 DB 결과 확인 필요 {ex.Message}");
+            return Outcome(RECOVERY_REQUIRED, $"삭제 또는 DB 결과 확인 필요 {DatabaseService.FailureReason(ex)}");
         }
     }
 
@@ -258,7 +258,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                 Add(command, id);
                 await command.ExecuteNonQueryAsync();
             }
-            catch (Exception ex) { System.Diagnostics.Trace.TraceError(ex.Message); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError(DatabaseService.FailureReason(ex)); }
         }
     }
 
@@ -307,12 +307,12 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
                 catch (Exception ex)
                 {
                     resolved = false;
-                    await LogAsync("ERROR", $"삭제 상태 복구 실패 #{id} {ex.Message}");
+                    await LogAsync("ERROR", $"삭제 상태 복구 실패 #{id} {DatabaseService.FailureReason(ex)}");
                 }
             }
             RecoveryCompleted = resolved;
         }
-        catch (Exception ex) { await LogAsync("ERROR", $"삭제 상태 조회 실패 {ex.Message}"); }
+        catch (Exception ex) { await LogAsync("ERROR", $"삭제 상태 조회 실패 {DatabaseService.FailureReason(ex)}"); }
     });
 
     // 복구는 파일을 읽기 전용으로 열며 절대로 삭제하지 않는다.
@@ -351,7 +351,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
             }
             catch (Exception ex) when (RecordingIntegrityService.IsFileError(ex))
             {
-                error = $"{error} 복구 확인 실패 {ex.Message}";
+                error = $"{error} 복구 확인 실패 {DatabaseService.FailureReason(ex)}";
             }
             await FinishAsync(connection, row, state, error);
             await transaction.CommitAsync();
