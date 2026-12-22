@@ -49,6 +49,13 @@ namespace VideoMonitor.Models
             internal set => SetField(ref _health, value);
         }
 
+        private CameraReconnectState? _reconnect;
+        public CameraReconnectState? Reconnect
+        {
+            get => _reconnect;
+            internal set => SetField(ref _reconnect, value);
+        }
+
         // TreeView에 표시할 이름
         public string DisplayName => $"{CameraId} | {Name}";
 
