@@ -13,7 +13,7 @@ namespace VideoMonitor.Models
         {
             Items.Add(item);
             Counts[item.Status]++;
-            if (item.Status != IntegrityStatus.NORMAL)
+            if (item.Status is not (IntegrityStatus.NORMAL or IntegrityStatus.ACTIVE))
                 Issues.Add(item);
         }
     }

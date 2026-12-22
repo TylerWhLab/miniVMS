@@ -10,5 +10,5 @@ internal sealed record StorageMonitoringResult(
     internal RecordingRetentionPolicy? Policy { get; init; }
 
     internal static string Capacity(long? bytes) => bytes.HasValue
-        ? $"{(double)bytes.Value / RecordingRetentionPolicy.Gb:N1} GB" : "—";
+        ? $"{(double)bytes.Value / RecordingRetentionPolicy.Gb:N1} GiB" : "—";
 }

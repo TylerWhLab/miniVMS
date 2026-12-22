@@ -37,6 +37,8 @@
         <DataGrid x:Name="SummaryGrid" DockPanel.Dock="Top" Margin="0,0,0,16"
                   ColumnWidth="*" CanUserSortColumns="False">
             <DataGrid.Columns>
+                <DataGridTextColumn Header="ACTIVE" Binding="{Binding ACTIVE}"/>
+                <DataGridTextColumn Header="PENDING" Binding="{Binding PENDING}"/>
                 <DataGridTextColumn Header="NORMAL" Binding="{Binding NORMAL}"/>
                 <DataGridTextColumn Header="MISSING" Binding="{Binding MISSING}"/>
                 <DataGridTextColumn Header="ORPHAN" Binding="{Binding ORPHAN}"/>
@@ -45,6 +47,8 @@
                 <DataGridTextColumn Header="ERROR" Binding="{Binding ERROR}"/>
             </DataGrid.Columns>
         </DataGrid>
+        <TextBlock DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#B8C4D8"
+                   Text="ACTIVE는 활성 세션, PENDING은 등록 대기 또는 수동 확인 대상입니다. NORMAL은 크기 일치만 뜻하며 영상 전체의 무결성을 보증하지 않습니다."/>
         <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" Margin="0,12,0,0"
                    TextWrapping="Wrap" Foreground="#9CA3AF"/>
         <DataGrid x:Name="ResultsGrid">

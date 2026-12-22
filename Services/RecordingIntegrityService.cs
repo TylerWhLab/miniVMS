@@ -16,33 +16,58 @@ namespace VideoMonitor.Services
                 // 검사 도중 생성된 세그먼트도 다음 검사까지 보류한다.
                 var cutoff = DateTime.UtcNow.AddMinutes(-2);
                 var rows = await databaseService.GetIntegrityRowsAsync(token);
-                var result = Scan(recordingPath, rows, cutoff, token);
-                // 첫 조회 후 삭제된 파일을 누락이나 공유 오류로 보고하지 않는다.
-                if (result.Counts[MISSING] > 0 || result.Counts[ERROR] > 0)
+                var pending = RecordingJournal.Snapshot(recordingPath, token);
+                var result = Scan(recordingPath, rows, cutoff, token, pending);
+                // 검사 중 상태·경로·크기 변경 또는 삭제/등록과 경합한 항목은 다음 검사로 미룬다.
+                var latest = await databaseService.GetIntegrityRowsAsync(token);
+                var changed = rows.Except(latest).Concat(latest.Except(rows))
+                    .Select(r => r.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var stable = new RecordingIntegrityResult { Skipped = result.Skipped };
+                var sessions = RecordingService.SessionSnapshot();
+                var current = RecordingJournal.Snapshot(recordingPath, token);
+                foreach (var item in result.Items)
                 {
-                    var deleting = (await databaseService.GetIntegrityRowsAsync(token))
-                        .Where(r => r.Status is "DELETING" or "DELETED" or "DELETE_FAILED")
-                        .Select(r => r.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    bool Removed(RecordingIntegrityItem item) =>
-                        item.Status is MISSING or ERROR && deleting.Contains(item.FilePath);
-                    foreach (var issue in result.Issues.Where(Removed))
+                    token.ThrowIfCancellationRequested();
+                    try
                     {
-                        result.Counts[issue.Status]--;
-                        result.Skipped++;
+                        string name = Path.GetFileName(item.FilePath);
+                        if (changed.Contains(item.FilePath) || pending.Contains(name) != current.Contains(name) ||
+                            (item.Status == ORPHAN && Active(sessions, item.FilePath)) ||
+                            (item.Status == ACTIVE && !Active(sessions, item.FilePath)) ||
+                            (item.Stamp != null && !Unchanged(item)) ||
+                            (item.Status == MISSING && File.Exists(item.FilePath)))
+                        {
+                            stable.Skipped++;
+                            continue;
+                        }
                     }
-                    result.Issues.RemoveAll(Removed);
-                    result.Items.RemoveAll(Removed);
+                    catch (Exception ex) when (IsFileError(ex)) { stable.Skipped++; continue; }
+                    stable.Add(item);
                 }
-                return result;
+                return stable;
             }, token);
+        }
+
+        private static bool Active(HashSet<string> sessions, string path) =>
+            sessions.Contains(Path.GetFileName(path).Split('_')[0]);
+
+        private static bool Unchanged(RecordingIntegrityItem item)
+        {
+            using var file = File.OpenHandle(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return RecordingRetentionService.ReadStamp(file, item.FilePath) == item.Stamp &&
+                RandomAccess.GetLength(file) == item.ActualBytes;
         }
 
         internal static RecordingIntegrityResult Scan(
             string root, IEnumerable<RecordingIntegrityRow> rows,
-            DateTime cutoff, CancellationToken token)
+            DateTime cutoff, CancellationToken token, IReadOnlySet<string>? pending = null)
         {
+            root = Path.GetFullPath(root);
+            RecordingRetentionService.CheckLinks(root);
+            var sessions = RecordingService.SessionSnapshot();
             var result = new RecordingIntegrityResult();
             var registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            pending ??= RecordingJournal.Snapshot(root, token);
 
             foreach (var row in rows)
             {
@@ -51,6 +76,16 @@ namespace VideoMonitor.Services
                 {
                     string path = Path.GetFullPath(row.FilePath);
                     registered.Add(path);
+                    if (row.Status is "RECORDING" or "COMPLETED" && pending.Contains(Path.GetFileName(path)))
+                    {
+                        result.Add(new(PENDING, path, row.CameraId, row.FileSizeBytes, Detail: $"DB {row.Status} · 등록 확인 필요"));
+                        continue;
+                    }
+                    if (row.Status == "RECORDING" && Active(sessions, path))
+                    {
+                        result.Add(new(ACTIVE, path, row.CameraId, Detail: "활성 녹화 세션"));
+                        continue;
+                    }
                     if (row.Status is "ERROR" or "INTERRUPTED" or "RECORDING")
                     {
                         result.Add(new(ERROR, path, row.CameraId, row.FileSizeBytes, null,
@@ -63,13 +98,15 @@ namespace VideoMonitor.Services
                         continue;
                     }
 
-                    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
+                    if (!RecordingRetentionService.IsInside(root, path)) throw new IOException("저장소 외부");
+                    RecordingRetentionService.CheckLinks(path);
+                    using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                     long size = RandomAccess.GetLength(file);
                     var status = CheckSize(size, row.FileSizeBytes);
 
                     result.Add(new(status, path, row.CameraId, row.FileSizeBytes, size,
-                        status == ERROR ? "DB 파일 크기 정보 없음" : null));
+                        status == ERROR ? "DB 파일 크기 정보 없음" : null)
+                        { Stamp = RecordingRetentionService.ReadStamp(file, path) });
                 }
                 catch (Exception ex) when (IsFileError(ex))
                 {
@@ -80,6 +117,8 @@ namespace VideoMonitor.Services
                 }
             }
 
+            var listed = RecordingJournal.ListedFiles(root, token)
+                .Where(path => !registered.Contains(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var directories = new Stack<string>();
             directories.Push(Path.GetFullPath(root));
             while (directories.TryPop(out string? directory))
@@ -103,7 +142,18 @@ namespace VideoMonitor.Services
                             else if (entry.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
                                 && !registered.Contains(entry.FullName))
                             {
-                                CheckUnregistered(entry, cutoff, result);
+                                var path = entry.FullName;
+                                bool inList = listed.Remove(path);
+                                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                                    result.Add(new(ERROR, path, Detail: "연결 파일 검사 제외"));
+                                else if (pending.Contains(Path.GetFileName(path)))
+                                    result.Add(new(PENDING, path, Detail: "영속 기록 · 등록 확인 필요"));
+                                else if (Active(sessions, path))
+                                    result.Add(new(ACTIVE, path, Detail: "활성 녹화 세션"));
+                                else if (inList)
+                                    result.Add(new(PENDING, path, Detail: "CSV만 존재 · 수동 확인 필요"));
+                                else
+                                    CheckUnregistered(entry, cutoff, result);
                             }
                         }
                         catch (Exception ex) when (IsFileError(ex))
@@ -118,6 +168,14 @@ namespace VideoMonitor.Services
                 }
             }
 
+            foreach (string path in listed)
+                result.Add(new(PENDING, path, Detail: "CSV에 기재된 파일 미확인 · 수동 확인 필요"));
+            if (pending.Count > 0)
+            {
+                var seen = result.Items.Select(i => Path.GetFileName(i.FilePath)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (string name in pending.Where(n => !seen.Contains(n)))
+                    result.Add(new(PENDING, RecordingJournal.Marker(root, name), Detail: "보류 기록만 확인 · 원본 경로 점검 필요"));
+            }
             return result;
         }
 
@@ -136,10 +194,11 @@ namespace VideoMonitor.Services
             try
             {
                 using var stable = File.OpenHandle(entry.FullName, FileMode.Open,
-                    FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    FileAccess.Read, FileShare.Read);
                 long size = RandomAccess.GetLength(stable);
                 result.Add(new(size == 0 ? EMPTY : ORPHAN, entry.FullName,
-                    ActualBytes: size, Detail: "DB 미등록"));
+                    ActualBytes: size, Detail: "DB 미등록")
+                    { Stamp = RecordingRetentionService.ReadStamp(stable, entry.FullName) });
             }
             catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020))
             {

@@ -41,7 +41,7 @@
                     <CheckBox x:Name="Age" Checked="PolicyChanged" Unchecked="PolicyChanged" Content="보존 기간(일)"/>
                     <ComboBox x:Name="Days" Width="80" Margin="0,0,28,0" VerticalContentAlignment="Center"
                               SelectionChanged="PolicyChanged"/>
-                    <CheckBox x:Name="Space" Checked="PolicyChanged" Unchecked="PolicyChanged" Content="최소 여유 공간(GB)"/>
+                    <CheckBox x:Name="Space" Checked="PolicyChanged" Unchecked="PolicyChanged" Content="최소 여유 공간(GiB)"/>
                     <TextBox x:Name="Minimum" Width="105" Padding="6" VerticalContentAlignment="Center"
                              Background="#272B33" Foreground="White" TextChanged="PolicyChanged"/>
                     <Button Content="정책 저장" Click="Save_Click"/>
@@ -63,7 +63,7 @@
                     <TextBlock VerticalAlignment="Center" Text="    1회 최대 파일 수  "/>
                     <TextBox x:Name="MaxFiles" Width="85" Background="#272B33" Foreground="White"
                              TextChanged="PolicyChanged" Padding="5"/>
-                    <TextBlock VerticalAlignment="Center" Text="    1회 최대 용량(GB)  "/>
+                    <TextBlock VerticalAlignment="Center" Text="    1회 최대 용량(GiB)  "/>
                     <TextBox x:Name="MaxGb" Width="96" Background="#272B33" Foreground="White"
                              TextChanged="PolicyChanged" Padding="5"/>
                 </WrapPanel>

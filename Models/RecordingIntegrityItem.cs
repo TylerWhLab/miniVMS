@@ -6,7 +6,7 @@ namespace VideoMonitor.Models
 
     internal enum IntegrityStatus
     {
-        NORMAL, MISSING, ORPHAN, SIZE_MISMATCH, EMPTY, ERROR
+        NORMAL, MISSING, ORPHAN, SIZE_MISMATCH, EMPTY, ERROR, ACTIVE, PENDING
     }
 
     internal sealed record RecordingIntegrityItem(
@@ -15,5 +15,8 @@ namespace VideoMonitor.Models
         string? CameraId = null,
         long? DatabaseBytes = null,
         long? ActualBytes = null,
-        string? Detail = null);
+        string? Detail = null)
+    {
+        internal string? Stamp { get; init; }
+    }
 }

@@ -265,7 +265,7 @@ namespace VideoMonitor
         {
             string[] units =
             {
-                "B", "KB", "MB", "GB", "TB"
+                "B", "KiB", "MiB", "GiB", "TiB"
             };
 
             double size = bytes;

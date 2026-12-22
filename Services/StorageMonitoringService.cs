@@ -108,7 +108,7 @@ internal sealed class StorageMonitoringService(
     {
         if (policy?.MinimumGb is < 1 or > long.MaxValue / RecordingRetentionPolicy.Gb)
             policy = null;
-        long? minimum = policy == null ? null : checked(policy.MinimumGb * RecordingRetentionPolicy.Gb);
+        long? minimum = policy?.MinimumBytes;
         // 1.5배가 long 범위를 넘으면 어떤 long 용량도 경고 기준에 도달할 수 없다.
         long? warning = minimum is long m && m <= long.MaxValue - m / 2 ? m + m / 2 : null;
         StorageHealthStatus status = ERROR;
@@ -124,6 +124,8 @@ internal sealed class StorageMonitoringService(
             status = DISABLED;
         else if (minimum > disk.TotalBytes)
             error = "최소 여유 공간이 디스크 전체 용량보다 큽니다.";
+        else if (policy.Volume != null && policy.SpaceError(disk) is string problem)
+            error = problem;
         else if (disk.FreeBytes < minimum)
             status = CRITICAL;
         else if (warning == null || disk.FreeBytes < warning)

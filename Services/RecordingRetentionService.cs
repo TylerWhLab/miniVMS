@@ -62,6 +62,8 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
                 Skip("DB 미등록 또는 녹화 중");
         }
 
+        var sessions = RecordingService.SessionSnapshot();
+        var pending = RecordingJournal.Snapshot(root, token);
         var stamps = new Dictionary<long, string>();
         var eligible = new List<RecordingIntegrityRow>();
         foreach (var (path, row) in registered)
@@ -74,6 +76,8 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             else if (row.Status != "COMPLETED" || row.EndedAt == null ||
                      row.EndedAt <= row.StartedAt || row.EndedAt > DateTimeOffset.UtcNow)
                 Skip("미완료 또는 종료 시각 없음");
+            else if (sessions.Contains(Path.GetFileName(path).Split('_')[0]) || pending.Contains(Path.GetFileName(path)))
+                Skip("활성 녹화 또는 등록 보류");
             else if (ValidateFile(root, row, path, out var stamp, automatic) is string reason)
                 Skip(reason);
             else
@@ -92,15 +96,18 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             Skip("재생 중 또는 일시 정지");
             return true;
         });
-        return SelectCandidates(ordered, policy, storage.GetFreeBytes(), DateTimeOffset.UtcNow, exclusions, token, stamps);
+        var (free, error) = storage.Measure(policy);
+        if (automatic && free == null) throw new InvalidOperationException(error);
+        return SelectCandidates(ordered, policy, free ?? 0, DateTimeOffset.UtcNow, exclusions, token, stamps,
+            spaceAvailable: error == null) with { SpaceError = error };
     }
 
     internal static RecordingRetentionResult SelectCandidates(List<RecordingIntegrityRow> ordered,
         RecordingRetentionPolicy policy, long free, DateTimeOffset now,
         Dictionary<string, int> exclusions, CancellationToken token,
-        Dictionary<long, string>? stamps = null)
+        Dictionary<long, string>? stamps = null, bool spaceAvailable = true)
     {
-        long minimum = checked(policy.MinimumGb * RecordingRetentionPolicy.Gb);
+        long minimum = policy.MinimumBytes;
         long recovered = 0;
         var cutoff = now.AddDays(-policy.Days);
         var candidates = new List<RecordingDeletionCandidate>();
@@ -111,7 +118,7 @@ internal sealed class RecordingRetentionService(DatabaseService database, Storag
             token.ThrowIfCancellationRequested();
             var end = row.EndedAt!.Value;
             bool expired = policy.AgeEnabled && end < cutoff;
-            bool needed = policy.SpaceEnabled && recovered < minimum - free;
+            bool needed = spaceAvailable && policy.SpaceEnabled && recovered < minimum - free;
             if (!expired && !needed)
                 continue;
 

@@ -8,6 +8,8 @@ namespace VideoMonitor.Models
 
         public string DriveName { get; set; } = "";
 
+        internal string VolumeId { get; set; } = "";
+
         public long TotalBytes { get; set; }
 
         public long UsedBytes { get; set; }

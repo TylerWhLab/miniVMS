@@ -26,6 +26,19 @@ namespace VideoMonitor.Services
 
         private readonly Func<StorageInfo>? _readDisk;
 
+        internal (long? Free, string? Error) Measure(RecordingRetentionPolicy policy)
+        {
+            try
+            {
+                var disk = GetDiskInfo();
+                return (disk.FreeBytes, policy.SpaceError(disk));
+            }
+            catch (Exception)
+            {
+                return (null, "여유 공간 조회 실패");
+            }
+        }
+
         public Task<StorageInfo> GetStorageInfoAsync()
         {
             return Task.Run(() => ScanRecordings(GetDiskInfo()));
@@ -42,7 +55,11 @@ namespace VideoMonitor.Services
             if (!Directory.Exists(_recordingPath))
                 throw new DirectoryNotFoundException("녹화 저장 경로가 없거나 접근할 수 없습니다.");
             if (_readDisk != null)
-                return _readDisk();
+            {
+                var sample = _readDisk();
+                if (sample.VolumeId.Length == 0) sample.VolumeId = sample.DriveName;
+                return sample;
+            }
 
             string directory = Path.TrimEndingDirectorySeparator(_recordingPath);
             if (!Path.EndsInDirectorySeparator(directory))
@@ -56,16 +73,22 @@ namespace VideoMonitor.Services
             if (total <= 0 || free < 0 || free > total)
                 throw new IOException("디스크 용량을 확인할 수 없습니다.");
 
+            var id = new StringBuilder(128);
+            bool identified = GetVolumeNameForVolumeMountPoint(volume.ToString(), id, (uint)id.Capacity);
             return new StorageInfo
             {
                 RecordingPath = _recordingPath,
                 DriveName = volume.ToString(),
+                VolumeId = identified ? id.ToString() : "",
                 TotalBytes = total,
                 UsedBytes = total - free,
                 FreeBytes = free,
                 CheckedAt = DateTime.Now
             };
         }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder name, uint size);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool GetVolumePathName(string path, StringBuilder volume, uint size);
