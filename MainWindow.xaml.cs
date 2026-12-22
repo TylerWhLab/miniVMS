@@ -704,7 +704,7 @@ namespace VideoMonitor
 
                 _automatic = new AutomaticRetentionService(_monitor, storage, _databaseService, _deletion,
                     () => Dispatcher.Invoke(() => Application.Current.Windows.OfType<RecordingWindow>()
-                        .Select(w => w.CurrentPlaybackPath).OfType<string>().ToArray()), WriteMonitoringLogAsync);
+                        .SelectMany(w => w.CurrentPlaybackPaths).ToArray()), WriteMonitoringLogAsync);
                 _automatic.StatusChanged += OnAutomaticChanged;
                 _listChanged = true;
                 QueueCameraRefresh();
@@ -1029,7 +1029,9 @@ namespace VideoMonitor
             _reconnect.StateChanged -= OnReconnectChanged;
             var reconnecting = _reconnect.StopAsync();
             var stopping = _automatic?.StopAsync();
+            var playback = OwnedWindows.OfType<RecordingWindow>().Select(w => w.ShutdownAsync()).ToArray();
             await Task.Yield();
+            await Task.WhenAll(playback);
             await _initialization;
             await reconnecting;
             _reconnect.LogGenerated -= OnCameraLog;

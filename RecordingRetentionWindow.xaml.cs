@@ -171,7 +171,7 @@ public partial class RecordingRetentionWindow : Window
 
     private string[] PlayingPaths() => Dispatcher.Invoke(() =>
         Application.Current.Windows.OfType<RecordingWindow>()
-            .Select(w => w.CurrentPlaybackPath).OfType<string>().ToArray());
+            .SelectMany(w => w.CurrentPlaybackPaths).ToArray());
 
     private async Task RefreshPreviewAsync()
     {

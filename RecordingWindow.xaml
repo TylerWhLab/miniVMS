@@ -3,22 +3,41 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
         Title="Recording Playback - 녹화 영상 검색"
-        Width="1250"
-        Height="820"
+        Width="1380"
+        Height="900"
         MinWidth="1050"
         MinHeight="700"
         WindowStartupLocation="CenterOwner"
         Background="#0B1220"
         Foreground="#E5E7EB"
         FontFamily="Segoe UI"
-        Closed="RecordingWindow_Closed">
+        Closing="RecordingWindow_Closing">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="11,6"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="#334155"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E5E7EB"/>
+            <Setter Property="Margin" Value="0,3"/>
+        </Style>
+        <Style x:Key="Tile" TargetType="Border">
+            <Setter Property="Margin" Value="3"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="Background" Value="#050A12"/>
+        </Style>
+    </Window.Resources>
 
     <Grid Margin="16">
 
         <Grid.RowDefinitions>
-            <RowDefinition Height="75"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="155"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- 검색 영역 -->
@@ -30,65 +49,34 @@
                 Padding="12"
                 Margin="0,0,0,12">
 
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="150"/>
-                    <ColumnDefinition Width="150"/>
-                    <ColumnDefinition Width="150"/>
-                    <ColumnDefinition Width="120"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-
-                <StackPanel Margin="0,0,10,0">
-                    <TextBlock Text="카메라"
-                               Foreground="#94A3B8"
-                               FontSize="11"/>
-
-                    <ComboBox x:Name="CameraComboBox"
-                              ItemsSource="{Binding Cameras}"
-                              DisplayMemberPath="DisplayName"
-                              Margin="0,5,0,0"
-                              Padding="5"/>
+            <DockPanel>
+                <CheckBox x:Name="MultiMode" Content="동시 재생" VerticalAlignment="Center"
+                          Checked="ModeChanged" Unchecked="ModeChanged" Margin="0,0,18,0"/>
+                <StackPanel Width="180" Margin="0,0,12,0">
+                    <TextBlock x:Name="CameraLabel" Text="카메라" Foreground="#94A3B8"/>
+                    <ComboBox x:Name="CameraComboBox" ItemsSource="{Binding Cameras}"
+                              DisplayMemberPath="DisplayName" Margin="0,5,0,0"
+                              SelectionChanged="CameraSelectionChanged"/>
                 </StackPanel>
-
-                <StackPanel Grid.Column="1"
-                            Margin="0,0,10,0">
-
-                    <TextBlock Text="시작일"
-                               Foreground="#94A3B8"
-                               FontSize="11"/>
-
-                    <DatePicker x:Name="StartDatePicker"
-                                SelectedDateFormat="Short"
-                                Margin="0,5,0,0"/>
+                <StackPanel Width="144" Margin="0,0,10,0">
+                    <TextBlock x:Name="DateLabel" Text="시작일" Foreground="#94A3B8"/>
+                    <DatePicker x:Name="StartDatePicker" SelectedDateFormat="Short" Margin="0,5,0,0"
+                                SelectedDateChanged="SearchDateChanged"/>
                 </StackPanel>
-
-                <StackPanel Grid.Column="2"
-                            Margin="0,0,10,0">
-
-                    <TextBlock Text="종료일"
-                               Foreground="#94A3B8"
-                               FontSize="11"/>
-
-                    <DatePicker x:Name="EndDatePicker"
-                                SelectedDateFormat="Short"
-                                Margin="0,5,0,0"/>
+                <StackPanel x:Name="EndDatePanel" Width="144" Margin="0,0,10,0">
+                    <TextBlock Text="종료일" Foreground="#94A3B8"/>
+                    <DatePicker x:Name="EndDatePicker" SelectedDateFormat="Short" Margin="0,5,0,0"
+                                SelectedDateChanged="SearchDateChanged"/>
                 </StackPanel>
-
-                <Button Grid.Column="3"
-                        Content="검색"
-                        Click="SearchRecordings_Click"
-                        VerticalAlignment="Bottom"
-                        Margin="0,0,10,0"/>
-
-                <TextBlock x:Name="SearchResultText"
-                           Grid.Column="4"
-                           Text="검색 조건을 선택하세요."
-                           Foreground="#94A3B8"
-                           VerticalAlignment="Center"
-                           HorizontalAlignment="Right"/>
-
-            </Grid>
+                <Button x:Name="SearchButton" Content="녹화 검색" Click="SearchRecordings_Click"
+                        Background="#2563EB" VerticalAlignment="Bottom" Margin="0,0,14,0"/>
+                <StackPanel x:Name="LayoutPanel" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed">
+                    <Button Content="1분할 · 기준" Click="SingleLayout_Click" VerticalAlignment="Bottom"/>
+                    <Button Content="4분할" Click="QuadLayout_Click" VerticalAlignment="Bottom" Margin="6,0,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="SearchResultText" Text="검색 조건을 선택하세요." TextWrapping="Wrap"
+                           Foreground="#94A3B8" VerticalAlignment="Center"/>
+            </DockPanel>
         </Border>
 
         <!-- 녹화 목록 및 영상 재생 영역 -->
@@ -110,14 +98,27 @@
 
                 <DockPanel>
 
-                    <TextBlock DockPanel.Dock="Top"
+                    <StackPanel DockPanel.Dock="Top" x:Name="MultiSelection" Visibility="Collapsed" Margin="0,0,0,12">
+                        <TextBlock x:Name="SelectionCount" FontWeight="SemiBold" Foreground="#93C5FD"/>
+                        <ScrollViewer MaxHeight="104" VerticalScrollBarVisibility="Auto" Margin="0,5,0,2">
+                            <ItemsControl ItemsSource="{Binding Cameras}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <CheckBox Content="{Binding DisplayName}" Checked="ChannelChecked" Unchecked="ChannelChecked"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                        <TextBlock Foreground="#94A3B8" Text="체크 순서대로 배치 · 기준 채널 목록을 두 번 눌러 이동" FontSize="11"/>
+                    </StackPanel>
+                    <TextBlock DockPanel.Dock="Top" x:Name="ListTitle"
                                Text="RECORDING LIST"
                                FontWeight="Bold"
                                FontSize="15"
                                Margin="0,0,0,10"/>
 
                     <DataGrid x:Name="RecordingGrid"
-                              ItemsSource="{Binding RecordingItems}"
+                              ItemsSource="{Binding RecordingItems}" MouseDoubleClick="RecordingDoubleClick"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -142,26 +143,26 @@
                         <DataGrid.Columns>
 
                             <DataGridTextColumn
-                                Header="시작 시간"
+                                Header="시작"
                                 Binding="{Binding StartedAt.LocalDateTime,
-                                    StringFormat={}{0:HH:mm:ss}}"
+                                    StringFormat={}{0:MM-dd HH:mm:ss}}"
                                 Width="*"/>
 
                             <DataGridTextColumn
                                 Header="길이"
                                 Binding="{Binding DurationSeconds,
                                     StringFormat={}{0}s}"
-                                Width="65"/>
+                                Width="49"/>
 
                             <DataGridTextColumn
                                 Header="크기(bytes)"
                                 Binding="{Binding FileSizeBytes}"
-                                Width="100"/>
+                                Width="92"/>
 
                             <DataGridTextColumn
                                 Header="상태"
                                 Binding="{Binding Status}"
-                                Width="95"/>
+                                Width="84"/>
 
                         </DataGrid.Columns>
 
@@ -170,17 +171,44 @@
                 </DockPanel>
             </Border>
 
-            <!-- 영상 출력 -->
-            <Border Grid.Column="1"
-                    Background="#050A12"
-                    BorderBrush="#263244"
-                    BorderThickness="1"
-                    CornerRadius="6">
-
-                <vlc:VideoView x:Name="PlaybackVideoView"/>
-
-            </Border>
-
+            <UniformGrid x:Name="PlaybackTiles" Grid.Column="1" Rows="1" Columns="1">
+                <Border Style="{StaticResource Tile}">
+                    <DockPanel>
+                        <TextBlock x:Name="TileTitle1" DockPanel.Dock="Top" Text="미배정" TextTrimming="CharacterEllipsis"
+                                   Padding="9,5" Background="#1E293B" Foreground="#E2E8F0"/>
+                        <TextBlock x:Name="TileInfo1" DockPanel.Dock="Bottom" Padding="9,4" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" Foreground="#93C5FD" Background="#111C2E"/>
+                        <vlc:VideoView x:Name="PlaybackVideoView"/>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <DockPanel>
+                        <TextBlock x:Name="TileTitle2" DockPanel.Dock="Top" Text="미배정" TextTrimming="CharacterEllipsis"
+                                   Padding="9,5" Background="#1E293B" Foreground="#E2E8F0"/>
+                        <TextBlock x:Name="TileInfo2" DockPanel.Dock="Bottom" Padding="9,4" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" Foreground="#93C5FD" Background="#111C2E"/>
+                        <vlc:VideoView x:Name="PlaybackVideoView2"/>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <DockPanel>
+                        <TextBlock x:Name="TileTitle3" DockPanel.Dock="Top" Text="미배정" TextTrimming="CharacterEllipsis"
+                                   Padding="9,5" Background="#1E293B" Foreground="#E2E8F0"/>
+                        <TextBlock x:Name="TileInfo3" DockPanel.Dock="Bottom" Padding="9,4" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" Foreground="#93C5FD" Background="#111C2E"/>
+                        <vlc:VideoView x:Name="PlaybackVideoView3"/>
+                    </DockPanel>
+                </Border>
+                <Border Style="{StaticResource Tile}" Visibility="Collapsed">
+                    <DockPanel>
+                        <TextBlock x:Name="TileTitle4" DockPanel.Dock="Top" Text="미배정" TextTrimming="CharacterEllipsis"
+                                   Padding="9,5" Background="#1E293B" Foreground="#E2E8F0"/>
+                        <TextBlock x:Name="TileInfo4" DockPanel.Dock="Bottom" Padding="9,4" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" Foreground="#93C5FD" Background="#111C2E"/>
+                        <vlc:VideoView x:Name="PlaybackVideoView4"/>
+                    </DockPanel>
+                </Border>
+            </UniformGrid>
         </Grid>
 
         <!-- 재생 제어 -->
@@ -201,132 +229,48 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <!-- 재생 버튼 -->
-                <StackPanel Grid.Row="0"
-                            Orientation="Horizontal">
-
-                    <Button Content="이전 영상"
-                            Click="PreviousRecording_Click"
-                            Margin="0,0,6,0"/>
-
-                    <Button Content="재생"
-                            Click="PlaySelected_Click"
-                            Margin="0,0,6,0"/>
-
-                    <Button Content="일시정지"
-                            Click="PausePlayback_Click"
-                            Margin="0,0,6,0"/>
-
-                    <Button Content="정지"
-                            Click="StopPlayback_Click"
-                            Margin="0,0,6,0"/>
-
-                    <Button Content="다음 영상"
-                            Click="NextRecording_Click"/>
-
-                    <TextBlock x:Name="PlaybackStatusText"
-                               Text="재생 대기"
-                               Foreground="#94A3B8"
-                               VerticalAlignment="Center"
-                               Margin="20,0,0,0"/>
-
-                </StackPanel>
-
-                <!-- 24시간 타임라인 -->
-                <Border Grid.Row="1"
-                        Background="#080E19"
-                        CornerRadius="4"
-                        Margin="0,12,0,0"
-                        Padding="4">
-
-                    <Canvas x:Name="TimelineCanvas"
-                            Height="34"
-                            Background="#080E19"
-                            MouseLeftButtonDown="TimelineCanvas_MouseLeftButtonDown"
-                            SizeChanged="TimelineCanvas_SizeChanged"/>
-
-                </Border>
-
-                <!-- 시간 눈금 -->
-                <Grid Grid.Row="2"
-                      Margin="0,4,0,0">
-
+                <DockPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="이전 영상" Click="PreviousRecording_Click" Margin="0,0,6,0"/>
+                        <Button Content="재생" Click="PlaySelected_Click" Background="#2563EB" Margin="0,0,6,0"/>
+                        <Button Content="일시정지" Click="PausePlayback_Click" Margin="0,0,6,0"/>
+                        <Button Content="정지" Click="StopPlayback_Click" Margin="0,0,6,0"/>
+                        <Button Content="다음 영상" Click="NextRecording_Click"/>
+                        <ComboBox x:Name="SpeedBox" Width="74" Margin="10,0,0,0" VerticalAlignment="Center"
+                                  SelectionChanged="SpeedChanged" Visibility="Collapsed">
+                            <ComboBoxItem Content="0.5x"/>
+                            <ComboBoxItem Content="1.0x" IsSelected="True"/>
+                            <ComboBoxItem Content="2.0x"/>
+                            <ComboBoxItem Content="4.0x"/>
+                        </ComboBox>
+                    </StackPanel>
+                    <TextBlock x:Name="MasterTimeText" DockPanel.Dock="Right" VerticalAlignment="Center"
+                               FontSize="16" FontWeight="SemiBold" Foreground="#60A5FA"/>
+                    <TextBlock x:Name="PlaybackStatusText" Text="재생 대기" Foreground="#CBD5E1"
+                               VerticalAlignment="Center" Margin="14,0" TextWrapping="Wrap"/>
+                </DockPanel>
+                <Grid Grid.Row="1" Margin="0,10,0,0">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition/>
                     </Grid.ColumnDefinitions>
-
-                    <TextBlock Text="00:00"
-                               Foreground="#94A3B8"
-                               FontSize="10"/>
-
-                    <TextBlock Grid.Column="1"
-                               Text="06:00"
-                               Foreground="#94A3B8"
-                               FontSize="10"
-                               HorizontalAlignment="Center"/>
-
-                    <TextBlock Grid.Column="2"
-                               Text="12:00"
-                               Foreground="#94A3B8"
-                               FontSize="10"
-                               HorizontalAlignment="Center"/>
-
-                    <TextBlock Grid.Column="3"
-                               Text="18:00"
-                               Foreground="#94A3B8"
-                               FontSize="10"
-                               HorizontalAlignment="Center"/>
-
-                    <TextBlock Grid.Column="4"
-                               Text="24:00"
-                               Foreground="#94A3B8"
-                               FontSize="10"
-                               HorizontalAlignment="Right"/>
-
+                    <StackPanel x:Name="TimelineNames" Width="145" Visibility="Collapsed"/>
+                    <StackPanel Grid.Column="1">
+                        <Canvas x:Name="TimelineCanvas" Height="34" Background="#080E19" ClipToBounds="True"
+                                MouseLeftButtonDown="TimelineCanvas_MouseLeftButtonDown"
+                                SizeChanged="TimelineCanvas_SizeChanged"/>
+                        <Canvas x:Name="TimeScale" Height="19" IsHitTestVisible="False"/>
+                    </StackPanel>
                 </Grid>
-
-                <!-- 현재 재생 위치 -->
-                <Grid Grid.Row="3"
-                      Margin="0,10,0,0">
-
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-
-                    <TextBlock x:Name="CurrentTimeText"
-                               Text="00:00:00"
-                               Foreground="#60A5FA"
-                               FontSize="12"
-                               FontWeight="Bold"/>
-
-                    <TextBlock x:Name="TotalTimeText"
-                               Grid.Column="1"
-                               Text="24:00:00"
-                               Foreground="#94A3B8"
-                               FontSize="12"
-                               HorizontalAlignment="Right"/>
-
-                </Grid>
-
-                <!-- 타임라인 -->
-                <Slider x:Name="PlaybackPositionSlider"
-                        Grid.Row="1"
-                        Minimum="0"
-                        Maximum="1"
-                        Value="0"
-                        IsEnabled="False"
-                        ValueChanged="PlaybackPositionSlider_ValueChanged"
-                        Margin="0,8,0,0"/>
-
-
-
+                <DockPanel Grid.Row="2" Margin="0,3,0,0">
+                    <TextBlock x:Name="CurrentTimeText" Text="00:00:00" Foreground="#60A5FA" FontWeight="Bold"/>
+                    <TextBlock x:Name="TotalTimeText" Text="00:00:00" Foreground="#94A3B8" DockPanel.Dock="Right"/>
+                    <TextBlock x:Name="SliderLabel" Text="파일 내 위치" Foreground="#94A3B8"
+                               HorizontalAlignment="Center" FontSize="11"/>
+                </DockPanel>
+                <Slider x:Name="PlaybackPositionSlider" Grid.Row="3" Minimum="0" Maximum="1" Value="0"
+                        IsEnabled="False" ValueChanged="PlaybackPositionSlider_ValueChanged" Margin="0,4,0,0"/>
             </Grid>
         </Border>
-
     </Grid>
 </Window>
