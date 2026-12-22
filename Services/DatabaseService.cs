@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
 using Npgsql;
 using VideoMonitor.Models;
 
@@ -687,6 +688,33 @@ namespace VideoMonitor.Services
             DateTimeOffset from,
             DateTimeOffset toExclusive)
         {
+            var rows = await SearchRecordingsAsync([cameraId], from, toExclusive, default);
+            rows.Reverse();
+            return rows;
+        }
+
+        internal async Task<bool> CanPlayAsync(Recording file, CancellationToken token)
+        {
+            const string sql = """
+                SELECT EXISTS (SELECT 1 FROM recordings
+                    WHERE recording_id = $1 AND camera_id = $2 AND file_path = $3
+                      AND started_at = $4 AND ended_at = $5 AND ended_at > started_at
+                      AND status = 'COMPLETED');
+                """;
+            await using var command = _dataSource.CreateCommand(sql);
+            command.Parameters.AddWithValue(file.RecordingId);
+            command.Parameters.AddWithValue(file.CameraId);
+            command.Parameters.AddWithValue(file.FilePath);
+            command.Parameters.AddWithValue(file.StartedAt.ToUniversalTime());
+            command.Parameters.AddWithValue(file.EndedAt.ToUniversalTime());
+            return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is true;
+        }
+
+        internal async Task<List<Recording>> SearchRecordingsAsync(
+            string[] cameraIds, DateTimeOffset from, DateTimeOffset toExclusive, CancellationToken token)
+        {
+            if (cameraIds.Length is < 1 or > 4 || from >= toExclusive)
+                throw new ArgumentException("카메라 수 또는 검색 범위를 확인하세요.");
             var recordings = new List<Recording>();
 
             const string sql = """
@@ -702,12 +730,13 @@ namespace VideoMonitor.Services
             error_message,
             created_at
         FROM recordings
-        WHERE camera_id = $1
+        WHERE camera_id = ANY($1)
           AND status = 'COMPLETED'
-          AND ended_at IS NOT NULL
+          AND isfinite(started_at) AND isfinite(ended_at)
+          AND ended_at > started_at
           AND started_at < $3
-          AND ended_at >= $2
-        ORDER BY started_at DESC;
+          AND ended_at > $2
+        ORDER BY camera_id, started_at, recording_id;
         """;
 
             await using var command =
@@ -715,7 +744,7 @@ namespace VideoMonitor.Services
 
             // PostgreSQL timestamptz에는 UTC 기준으로 전달
             command.Parameters.AddWithValue(
-                cameraId);
+                NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Varchar, cameraIds);
 
             command.Parameters.AddWithValue(
                 from.ToUniversalTime());
@@ -724,9 +753,9 @@ namespace VideoMonitor.Services
                 toExclusive.ToUniversalTime()); // toExclusive : 종료일의 다음 날 00:00을 검색 상한으로 설정 -> 사용자가 종료일을 선택한 날짜까지 포함해서 검색
 
             await using var reader =
-                await command.ExecuteReaderAsync();
+                await command.ExecuteReaderAsync(token).ConfigureAwait(false);
 
-            while (await reader.ReadAsync())
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
             {
                 DateTime startedUtc = reader.GetDateTime(3);
                 DateTime endedUtc = reader.GetDateTime(4);

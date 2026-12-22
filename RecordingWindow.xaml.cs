@@ -2,20 +2,17 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using LibVLCSharp.Shared;
+using LibVLCSharp.WPF;
 using VideoMonitor.Models;
 using VideoMonitor.Services;
-
-using MediaPlayer = LibVLCSharp.Shared.MediaPlayer; // LibVLCSharp.Shared // System.Windows.Media // 모두에 MediaPlayer가 있어서 별칭 지정
-
-using System.Windows.Media;
-using System.Windows.Shapes;
-using System.Windows.Input;
+using static VideoMonitor.Models.PlaybackChannelStatus;
 
 namespace VideoMonitor
 {
@@ -27,53 +24,55 @@ namespace VideoMonitor
         // MainWindow에서 전달받은 공유 VLC 엔진
         private readonly LibVLC _libVlc;
 
-        // 녹화 재생 전용 MediaPlayer
-        private readonly MediaPlayer _player;
-
-        // 재생 위치 업데이트 타이머
+        private readonly List<PlaybackChannel> _channels = [];
+        private readonly List<MediaPlayer> _players = [];
+        private readonly MultiChannelPlaybackService _multi;
+        private readonly VideoView[] _views;
+        private readonly TextBlock[] _titles, _details;
         private readonly DispatcherTimer _positionTimer;
-
-        private Microsoft.Win32.SafeHandles.SafeFileHandle? _playbackHandle;
+        private readonly List<Task> _logs = [];
+        private readonly ObservableCollection<Camera> _selection = [];
+        private CancellationTokenSource? _search;
+        private Task _searchTask = Task.CompletedTask;
         private int _searchVersion;
+        private bool _ready, _isDisposed, _allowClose, _singlePaused, _quad = true;
+        private Task? _shutdown;
+        private bool Multi => MultiMode.IsChecked == true;
+
+        internal string[] CurrentPlaybackPaths => _channels
+            .SelectMany(c => new[] { c.ProtectedPath, c.State.Status is ERROR or ENDED or NO_RECORDING
+                ? null : c.State.CurrentRecording?.FilePath })
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         internal void InvalidateDeleted(ISet<long> ids)
         {
+            if (_isDisposed) return;
             _searchVersion++;
-            foreach (var item in RecordingItems.Where(r => ids.Contains(r.RecordingId)).ToList())
-                RecordingItems.Remove(item);
-            _timelineRecordings.RemoveAll(r => ids.Contains(r.RecordingId));
-            if (_currentRecording != null)
-                _currentRecordingIndex = _timelineRecordings.IndexOf(_currentRecording);
-            SearchResultText.Text = $"삭제 작업 후 {RecordingItems.Count}건 · 필요 시 다시 검색하세요.";
+            _search?.Cancel();
+            if (Multi)
+            {
+                _multi.RemoveDeleted(ids);
+                RefreshReference();
+            }
+            else
+            {
+                foreach (var item in RecordingItems.Where(r => ids.Contains(r.RecordingId)).ToList())
+                    RecordingItems.Remove(item);
+                _timelineRecordings.RemoveAll(r => ids.Contains(r.RecordingId));
+                if (_currentRecording != null)
+                    _currentRecordingIndex = _timelineRecordings.IndexOf(_currentRecording);
+            }
+            SearchResultText.Text = "삭제 결과 반영 · 필요 시 다시 검색하세요.";
             RenderTimeline();
         }
 
-        // 현재 재생 중인 녹화 정보
         private Recording? _currentRecording;
-        internal string? CurrentPlaybackPath => _currentRecording?.FilePath;
-
-        // 프로그램에 의해 Slider가 변경되는지 구분
         private bool _isUpdatingSlider;
-
-        private bool _isDisposed;
-
-        // 현재 재생 목록
         private List<Recording> _timelineRecordings = new();
-
-        // 현재 재생 중인 파일의 인덱스
         private int _currentRecordingIndex = -1;
-
-        // 현재 선택된 날짜
         private DateTime _timelineDate = DateTime.Today;
-
-        // 타임라인 재생 위치 표시
         private Rectangle? _playhead;
-
-        // 자동 연속 재생 여부
-        private bool _autoPlayNext = true;
-
-        // 사용자가 직접 타임라인을 클릭했는지 구분
-        private bool _isTimelineSeeking;
+        private TimeSpan _singleOffset;
 
         public ObservableCollection<Camera> Cameras { get; }
             = new ObservableCollection<Camera>();
@@ -103,268 +102,160 @@ namespace VideoMonitor
             StartDatePicker.SelectedDate = DateTime.Today;
             EndDatePicker.SelectedDate = DateTime.Today;
 
-            // 녹화 영상 전용 플레이어 생성
-            _player = new MediaPlayer(_libVlc);
-
-            PlaybackVideoView.MediaPlayer = _player;
-
-            // VLC 재생 이벤트
-            _player.Playing += Player_Playing;
-
-            _player.Paused += Player_Paused;
-
-            _player.EndReached += Player_EndReached;
-
-            _player.EncounteredError += Player_EncounteredError;
-
-            // 재생 위치 업데이트
-            _positionTimer = new DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(500)
-            };
-
+            _views = [PlaybackVideoView, PlaybackVideoView2, PlaybackVideoView3, PlaybackVideoView4];
+            _titles = [TileTitle1, TileTitle2, TileTitle3, TileTitle4];
+            _details = [TileInfo1, TileInfo2, TileInfo3, TileInfo4];
+            _multi = new MultiChannelPlaybackService(_channels, QueueLog);
+            _multi.ChannelChanged += ShowChannel;
+            _multi.StatusChanged += ShowStatus;
+            EnsurePlayers(1);
+            _positionTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _positionTimer.Tick += PositionTimer_Tick;
+            _ready = true;
+            RefreshLayout();
         }
 
-        // 로컬 날짜를 해당 날짜의 시작 시각(UTC)으로 변환
-        private static DateTimeOffset GetLocalDayBoundary(
-            DateTime date)
+        private void EnsurePlayers(int count)
         {
-            DateTime localDate = DateTime.SpecifyKind(
-                date.Date,
-                DateTimeKind.Unspecified);
-
-            TimeSpan offset =
-                TimeZoneInfo.Local.GetUtcOffset(localDate);
-
-            return new DateTimeOffset(
-                localDate,
-                offset).ToUniversalTime();
+            if (count > MultiChannelPlaybackService.MaxChannels) throw new ArgumentOutOfRangeException(nameof(count));
+            while (_channels.Count < count)
+            {
+                var player = new MediaPlayer(_libVlc);
+                _players.Add(player);
+                _views[_channels.Count].MediaPlayer = player;
+                _channels.Add(new PlaybackChannel(_libVlc, player, _databaseService.CanPlayAsync, QueueLog));
+            }
         }
 
-        // 녹화 검색
-        private async void SearchRecordings_Click(
-            object sender,
-            RoutedEventArgs e)
+        private void QueueLog(string level, string message)
         {
-            Camera? camera =
-                CameraComboBox.SelectedItem as Camera;
-
-            if (camera == null)
+            var safe = CameraWatchdogService.RedactAddress(message);
+            var write = Task.Run(async () =>
             {
-                MessageBox.Show("카메라를 선택하세요.");
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try { await _databaseService.SaveEventLogAsync(level, safe, timeout.Token); }
+                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"재생 로그 저장 실패 {ex.GetType().Name}"); }
+            });
+            lock (_logs)
+            {
+                _logs.RemoveAll(t => t.IsCompleted);
+                _logs.Add(write);
+            }
+        }
+
+        private static DateTimeOffset GetLocalDayBoundary(DateTime date) => MasterPlaybackClock.DayBoundary(date);
+
+        private void SearchRecordings_Click(object sender, RoutedEventArgs e)
+        {
+            if (_isDisposed || !_searchTask.IsCompleted) return;
+            Camera[] cameras = Multi ? _selection.ToArray() :
+                CameraComboBox.SelectedItem is Camera selected ? [selected] : [];
+            if (cameras.Length == 0)
+            {
+                SearchResultText.Text = "카메라를 선택하세요.";
                 return;
             }
-
-            if (StartDatePicker.SelectedDate == null ||
-                EndDatePicker.SelectedDate == null)
+            var start = StartDatePicker.SelectedDate;
+            var end = Multi ? start : EndDatePicker.SelectedDate;
+            if (start == null || end == null || start > end || end.Value.Date == DateTime.MaxValue.Date)
             {
-                MessageBox.Show("검색 날짜를 선택하세요.");
+                SearchResultText.Text = "검색 날짜를 확인하세요.";
                 return;
             }
+            ResetResults();
+            _searchTask = SearchAsync(cameras, start.Value.Date, end.Value.Date, _searchVersion);
+        }
 
-            DateTime startDate =
-                StartDatePicker.SelectedDate.Value;
-
-            DateTime endDate =
-                EndDatePicker.SelectedDate.Value;
-
-            if (startDate.Date > endDate.Date)
-            {
-                MessageBox.Show(
-                    "시작일은 종료일보다 늦을 수 없습니다.");
-
-                return;
-            }
-
-            // 기존 영상이 재생 중이면 먼저 정지
-            StopPlayback();
-
-            RecordingItems.Clear();
-
-            SearchResultText.Text = "검색 중...";
-
+        private async Task SearchAsync(Camera[] cameras, DateTime start, DateTime end, int version)
+        {
+            SearchButton.IsEnabled = false;
+            SearchResultText.Text = "검색 중…";
+            using var source = _search = new CancellationTokenSource();
             try
             {
-                DateTimeOffset from =
-                    GetLocalDayBoundary(startDate);
+                var from = GetLocalDayBoundary(start);
+                var until = GetLocalDayBoundary(end.AddDays(1));
+                var results = await _databaseService.SearchRecordingsAsync(
+                    cameras.Select(c => c.CameraId).ToArray(), from, until, source.Token);
 
-                DateTimeOffset toExclusive =
-                    GetLocalDayBoundary(endDate.AddDays(1));
-
-                int version = ++_searchVersion;
-                var results =
-                    await _databaseService.SearchRecordingsAsync(
-                        camera.CameraId,
-                        from,
-                        toExclusive);
-
-                
-                if (version != _searchVersion || _isDisposed)
-                    return;
-                _timelineDate = startDate.Date;
-
-                // 시간순으로 정렬된 타임라인 재생 데이터
-                _timelineRecordings = results
-                    .Where(r => r.StartedAt.LocalDateTime.Date == _timelineDate)
-                    .OrderBy(r => r.StartedAt)
-                    .ToList();
-
-                foreach (var recording in _timelineRecordings
-                    .OrderByDescending(r => r.StartedAt))
+                if (version != _searchVersion || _isDisposed) return;
+                _timelineDate = start;
+                if (Multi)
                 {
-                    RecordingItems.Add(recording); // RecordingItems: 화면에 표시할 검색 결과
+                    EnsurePlayers(cameras.Length);
+                    _multi.Register(cameras, results, from, until);
+                    RefreshReference();
+                    RefreshLayout();
+                    UpdateMaster();
                 }
-
+                else
+                {
+                    _timelineRecordings = results;
+                    foreach (var recording in results.AsEnumerable().Reverse()) RecordingItems.Add(recording);
+                }
                 RenderTimeline();
-
-                SearchResultText.Text =
-                    $"검색 결과: {RecordingItems.Count}건";
-
+                SearchResultText.Text = $"{cameras.Length}대 · 녹화 {results.Count:N0}건";
                 PlaybackStatusText.Text = "재생 대기";
-
-                if (RecordingItems.Count == 0)
-                {
-                    SearchResultText.Text =
-                        "검색 결과가 없습니다.";
-                }
             }
+            catch (OperationCanceledException) when (source.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                SearchResultText.Text = "검색 실패";
-
-                MessageBox.Show(
-                    $"녹화 검색 오류\n{ex.Message}");
+                if (_isDisposed || version != _searchVersion) return;
+                SearchResultText.Text = "검색 실패 · DB 연결과 검색 범위를 확인하세요.";
+                QueueLog("ERROR", $"녹화 검색 실패 ({ex.GetType().Name})");
+            }
+            finally
+            {
+                _search = null;
+                if (!_isDisposed) SearchButton.IsEnabled = true;
             }
         }
 
-
-        // 공통 재생 메서드
-
-        private void PlayRecording(
-            int index,
-            double startOffsetSeconds = 0)
+        private void ResetResults()
         {
-            if (index < 0 ||
-                index >= _timelineRecordings.Count)
-                return;
-
-            Recording recording =
-                _timelineRecordings[index];
-
-            if (!File.Exists(recording.FilePath))
-            {
-                PlaybackStatusText.Text = "파일 없음";
-                return;
-            }
-
-            try
-            {
-                var nextHandle = RecordingService.OpenPlayback(recording.FilePath);
-                if (nextHandle == null)
-                {
-                    PlaybackStatusText.Text = "삭제 처리 중인 파일입니다.";
-                    return;
-                }
-                try
-                {
-                    _positionTimer.Stop();
-                    _player.Stop();
-                }
-                catch
-                {
-                    nextHandle.Dispose();
-                    throw;
-                }
-                _playbackHandle?.Dispose();
-                _playbackHandle = nextHandle;
-
-                _currentRecordingIndex = index;
-                _currentRecording = recording;
-
-                RecordingGrid.SelectedItem = recording;
-                RecordingGrid.ScrollIntoView(recording);
-
-                _isUpdatingSlider = true;
-
-                PlaybackPositionSlider.Minimum = 0;
-
-                PlaybackPositionSlider.Maximum =
-                    Math.Max(1, recording.DurationSeconds);
-
-                PlaybackPositionSlider.Value =
-                    Math.Clamp(
-                        startOffsetSeconds,
-                        0,
-                        recording.DurationSeconds);
-
-                PlaybackPositionSlider.IsEnabled = true;
-
-                _isUpdatingSlider = false;
-
-                TotalTimeText.Text =
-                    FormatTime(recording.DurationSeconds);
-
-                CurrentTimeText.Text =
-                    FormatTime(startOffsetSeconds);
-
-                UpdatePlayhead(
-                    recording.StartedAt.ToLocalTime()
-                        .AddSeconds(startOffsetSeconds));
-
-                // 파일을 열고 재생
-                using var media = new Media(
-                    _libVlc,
-                    recording.FilePath,
-                    FromType.FromPath);
-
-                if (!_player.Play(media))
-                {
-                    PlaybackStatusText.Text =
-                        "재생 시작 실패";
-
-                    return;
-                }
-
-                // 파일 로딩이 완료된 후 실제 위치 이동
-                if (startOffsetSeconds > 0)
-                {
-                    Dispatcher.BeginInvoke(
-                        new Action(() =>
-                        {
-                            if (_currentRecordingIndex != index)
-                                return;
-
-                            if (_player.IsSeekable)
-                            {
-                                _player.Time =
-                                    (long)(startOffsetSeconds * 1000);
-                            }
-                        }),
-                        DispatcherPriority.ApplicationIdle);
-                }
-
-                PlaybackStatusText.Text =
-                    $"{recording.CameraId} 재생 중";
-            }
-            catch (Exception ex)
-            {
-                PlaybackStatusText.Text = "재생 오류";
-
-                MessageBox.Show(
-                    $"영상 재생 오류\n{ex.Message}");
-            }
+            _searchVersion++;
+            _search?.Cancel();
+            StopPlayback();
+            _multi.Clear();
+            RecordingItems.Clear();
+            _timelineRecordings.Clear();
+            _currentRecordingIndex = -1;
+            MasterTimeText.Text = "";
+            SearchResultText.Text = "검색 조건을 선택하세요.";
+            PlaybackStatusText.Text = "재생 대기";
+            RefreshLayout();
+            RenderTimeline();
         }
 
+        // 단일 모드는 파일의 실제 재생 위치와 종료 신호로 다음 파일을 결정한다.
+        private void PlayRecording(int index, double startOffsetSeconds = 0)
+        {
+            if (_isDisposed || Multi || index < 0 || index >= _timelineRecordings.Count) return;
+            _currentRecordingIndex = index;
+            var recording = _currentRecording = _timelineRecordings[index];
+            RecordingGrid.SelectedItem = recording;
+            RecordingGrid.ScrollIntoView(recording);
+            _singlePaused = false;
+            _singleOffset = TimeSpan.FromSeconds(startOffsetSeconds);
+            ShowSlider(null);
+            UpdateSingle(true);
+            PlaybackStatusText.Text = "녹화 파일 준비 중";
+            _positionTimer.Start();
+        }
 
-
+        private void UpdateSingle(bool seek)
+        {
+            _channels[0].Update(_currentRecording, _currentRecordingIndex, _singleOffset,
+                _singlePaused, 1, false, seek);
+        }
 
         // 사용자가 타임라인을 클릭하면 해당 시간의 녹화 파일 찾기
         private void TimelineCanvas_MouseLeftButtonDown(
             object sender,
             MouseButtonEventArgs e)
         {
-            if (_timelineRecordings.Count == 0)
+            if (!_ready || _isDisposed || _timelineDate == DateTime.MaxValue.Date) return;
+            if (!Multi && _timelineRecordings.Count == 0)
             {
                 PlaybackStatusText.Text = "녹화 데이터가 없습니다.";
                 return;
@@ -392,6 +283,11 @@ namespace VideoMonitor
                 dayStart.AddSeconds(
                     (dayEnd - dayStart).TotalSeconds * ratio);
 
+            if (Multi)
+            {
+                SeekAll(targetTime);
+                return;
+            }
             // 클릭한 시각을 포함하는 녹화 파일 검색
             int index = _timelineRecordings.FindIndex(r =>
             {
@@ -411,181 +307,28 @@ namespace VideoMonitor
                 return;
             }
 
-            _isTimelineSeeking = true;
-
-            try
-            {
-                _currentRecordingIndex = index;
-
-                Recording recording =
-                    _timelineRecordings[index];
-
-                RecordingGrid.SelectedItem = recording;
-
-                RecordingGrid.ScrollIntoView(recording);
-
-                // 파일 내부의 재생 시작 위치
-                double offsetSeconds =
-                    (targetTime -
-                     recording.StartedAt.ToLocalTime()).TotalSeconds;
-
-                PlayRecording(index, offsetSeconds);
-            }
-            finally
-            {
-                _isTimelineSeeking = false;
-            }
+            PlayRecording(index, (targetTime - _timelineRecordings[index].StartedAt).TotalSeconds);
         }
 
-
-        // 창 크기 변경 시 타임라인 다시 그리기
-        private void TimelineCanvas_SizeChanged(
-    object sender,
-    SizeChangedEventArgs e)
-        {
-            RenderTimeline();
-        }
-
-
-        // 24시간 타임라인 그리기
-        private void RenderTimeline()
-        {
-            TimelineCanvas.Children.Clear();
-
-            double width = TimelineCanvas.ActualWidth;
-            double height = TimelineCanvas.ActualHeight;
-
-            if (width <= 0 || height <= 0)
-                return;
-
-            // 24시간 기본 배경
-            var background = new Rectangle
-            {
-                Width = width,
-                Height = height,
-                Fill = new SolidColorBrush(
-                    Color.FromRgb(30, 41, 59))
-            };
-
-            TimelineCanvas.Children.Add(background);
-
-            DateTimeOffset dayStart =
-                GetLocalDayBoundary(_timelineDate);
-
-            DateTimeOffset dayEnd =
-                GetLocalDayBoundary(_timelineDate.AddDays(1));
-
-            double totalSeconds =
-                (dayEnd - dayStart).TotalSeconds;
-
-            if (totalSeconds <= 0)
-                return;
-
-            // 6시간 간격 눈금
-            for (int hour = 0; hour <= 24; hour += 6)
-            {
-                double x = width * hour / 24.0;
-
-                var line = new Line
-                {
-                    X1 = x,
-                    X2 = x,
-                    Y1 = 0,
-                    Y2 = height,
-                    Stroke = new SolidColorBrush(
-                        Color.FromRgb(71, 85, 105)),
-                    StrokeThickness = 1
-                };
-
-                TimelineCanvas.Children.Add(line);
-            }
-
-            // 녹화 구간 표시
-            foreach (Recording recording in _timelineRecordings)
-            {
-                DateTimeOffset segmentStart =
-                    recording.StartedAt.ToLocalTime();
-
-                DateTimeOffset segmentEnd =
-                    recording.EndedAt.ToLocalTime();
-
-                // 해당 날짜의 타임라인 범위로 제한
-                DateTimeOffset visibleStart =
-                    segmentStart < dayStart
-                        ? dayStart
-                        : segmentStart;
-
-                DateTimeOffset visibleEnd =
-                    segmentEnd > dayEnd
-                        ? dayEnd
-                        : segmentEnd;
-
-                if (visibleEnd <= visibleStart)
-                    continue;
-
-                double startPosition =
-                    (visibleStart - dayStart).TotalSeconds /
-                    totalSeconds * width;
-
-                double endPosition =
-                    (visibleEnd - dayStart).TotalSeconds /
-                    totalSeconds * width;
-
-                double segmentWidth =
-                    Math.Max(2, endPosition - startPosition);
-
-                var segment = new Rectangle
-                {
-                    Width = segmentWidth,
-                    Height = height - 4,
-                    Fill = new SolidColorBrush(
-                        Color.FromRgb(37, 99, 235)),
-                    RadiusX = 2,
-                    RadiusY = 2,
-                    ToolTip =
-                        $"{segmentStart:HH:mm:ss} ~ " +
-                        $"{segmentEnd:HH:mm:ss}"
-                };
-
-                Canvas.SetLeft(segment, startPosition);
-                Canvas.SetTop(segment, 2);
-
-                TimelineCanvas.Children.Add(segment);
-            }
-
-            // 재생 위치 표시선
-            _playhead = new Rectangle
-            {
-                Width = 2,
-                Height = height,
-                Fill = Brushes.OrangeRed,
-                Visibility = Visibility.Collapsed
-            };
-
-            TimelineCanvas.Children.Add(_playhead);
-
-            // 검색 시 재생 위치 초기화
-            if (_playhead != null)
-            {
-                _playhead.Visibility = Visibility.Collapsed;
-            }
-
-        }
-
-
+        private void TimelineCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderTimeline();
 
         // 선택한 녹화 영상 재생
         private void PlaySelected_Click(
     object sender,
     RoutedEventArgs e)
         {
-            if (_player.State == VLCState.Paused &&
-                _currentRecording != null)
+            if (Multi)
             {
-                _player.SetPause(false);
-
+                if (!HasTracks()) return;
+                _multi.Play();
                 _positionTimer.Start();
-
+                return;
+            }
+            if (_singlePaused && _currentRecording != null)
+            {
+                _singlePaused = false;
+                UpdateSingle(false);
+                _positionTimer.Start();
                 return;
             }
 
@@ -609,6 +352,7 @@ namespace VideoMonitor
     object sender,
     RoutedEventArgs e)
         {
+            if (Multi) { MoveReference(true); return; }
             int nextIndex = _currentRecordingIndex + 1;
 
             if (nextIndex >= _timelineRecordings.Count)
@@ -627,6 +371,7 @@ namespace VideoMonitor
     object sender,
     RoutedEventArgs e)
         {
+            if (Multi) { MoveReference(false); return; }
             int previousIndex = _currentRecordingIndex - 1;
 
             if (previousIndex < 0)
@@ -641,120 +386,33 @@ namespace VideoMonitor
         }
 
         // 일시정지
-        private void PausePlayback_Click(
-            object sender,
-            RoutedEventArgs e)
+        private void PausePlayback_Click(object sender, RoutedEventArgs e)
         {
-            if (!_player.IsPlaying)
-                return;
-
-            _player.SetPause(true);
-
-            _positionTimer.Stop();
+            if (Multi) { _multi.Pause(); return; }
+            if (_currentRecording == null) return;
+            _singlePaused = true;
+            UpdateSingle(false);
         }
 
-        // 정지
-        private void StopPlayback_Click(
-            object sender,
-            RoutedEventArgs e)
-        {
-            StopPlayback();
-        }
+        private void StopPlayback_Click(object sender, RoutedEventArgs e) => StopPlayback();
 
         private void StopPlayback()
         {
             _positionTimer.Stop();
-
-            if (_player.State != VLCState.Stopped)
-            {
-                _player.Stop();
-            }
-
-            _isUpdatingSlider = true;
-
-            PlaybackPositionSlider.Value = 0;
-
-            _isUpdatingSlider = false;
-
+            if (_multi.Tracks.Length > 0) _multi.Stop();
+            else _channels[0].Stop();
             _currentRecording = null;
-            _playbackHandle?.Dispose();
-            _playbackHandle = null;
-
-            CurrentTimeText.Text = "00:00:00";
-
-            PlaybackStatusText.Text = "재생 대기";
-        }
-
-        // VLC 재생 시작
-        private void Player_Playing(
-            object? sender,
-            EventArgs e)
-        {
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (_isDisposed)
-                    return;
-
-                PlaybackStatusText.Text =
-                    "재생 중";
-
-                _positionTimer.Start();
-            }));
-        }
-
-        // VLC 일시정지
-        private void Player_Paused(
-            object? sender,
-            EventArgs e)
-        {
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (_isDisposed)
-                    return;
-
-                PlaybackStatusText.Text =
-                    "일시정지";
-
-                _positionTimer.Stop();
-            }));
-        }
-
-        // 영상 종료 시 다음 영상 자동 재생
-
-        private void Player_EndReached(
-            object? sender,
-            EventArgs e)
-        {
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (_isDisposed)
-                    return;
-
-                _positionTimer.Stop();
-
-                int nextIndex =
-                    _currentRecordingIndex + 1;
-
-                if (_autoPlayNext &&
-                    nextIndex < _timelineRecordings.Count)
-                {
-                    PlaybackStatusText.Text =
-                        "다음 녹화 영상으로 이동 중...";
-
-                    PlayRecording(nextIndex);
-                }
-                else
-                {
-                    PlaybackStatusText.Text =
-                        "재생 완료";
-                }
-            }));
+            _singlePaused = false;
+            ShowSlider(null);
+            PlaybackStatusText.Text = "재생 정지";
+            if (_playhead != null) _playhead.Visibility = Visibility.Collapsed;
+            if (!Multi) _details[0].Text = "";
         }
 
         // 현재 영상이 재생되는 동안 타임라인의 빨간색 위치 표시선도 이동
         private void UpdatePlayhead(DateTimeOffset currentTime)
         {
-            if (_playhead == null)
+            if (_playhead == null || _timelineDate == DateTime.MaxValue.Date)
                 return;
 
             double width = TimelineCanvas.ActualWidth;
@@ -768,8 +426,7 @@ namespace VideoMonitor
             DateTimeOffset dayEnd =
                 GetLocalDayBoundary(_timelineDate.AddDays(1));
 
-            if (currentTime < dayStart ||
-                currentTime >= dayEnd)
+            if (currentTime < dayStart || currentTime > dayEnd || dayStart >= dayEnd)
             {
                 _playhead.Visibility = Visibility.Collapsed;
                 return;
@@ -781,7 +438,7 @@ namespace VideoMonitor
 
             double x = ratio * width;
 
-            Canvas.SetLeft(_playhead, x);
+            Canvas.SetLeft(_playhead, Math.Min(x, Math.Max(0, width - _playhead.Width)));
 
             Canvas.SetTop(_playhead, 0);
 
@@ -789,79 +446,95 @@ namespace VideoMonitor
         }
 
 
-        // 재생 오류
-        private void Player_EncounteredError(
-            object? sender,
-            EventArgs e)
+        private void PositionTimer_Tick(object? sender, EventArgs e)
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (_isDisposed) return;
+            if (Multi)
             {
-                if (_isDisposed)
-                    return;
-
+                _multi.Tick();
+                UpdateMaster();
+                if (!_multi.Active) _positionTimer.Stop();
+                return;
+            }
+            if (_currentRecording == null) return;
+            var state = _channels[0].State;
+            if (state.CurrentRecording != _currentRecording) return;
+            if (state.Status == ENDED)
+            {
                 _positionTimer.Stop();
-
-                PlaybackStatusText.Text =
-                    "재생 오류";
-            }));
+                if (!_singlePaused && _currentRecordingIndex + 1 < _timelineRecordings.Count)
+                    PlayRecording(_currentRecordingIndex + 1);
+                else
+                {
+                    PlaybackStatusText.Text = "재생 완료";
+                    _details[0].Text = "재생 완료";
+                    ShowSlider(null);
+                    _currentRecording = null;
+                }
+                return;
+            }
+            if (state.Status == ERROR)
+            {
+                _positionTimer.Stop();
+                PlaybackStatusText.Text = state.LastErrorMessage;
+                _details[0].Text = state.LastErrorMessage;
+                ShowSlider(null);
+                _currentRecording = null;
+                return;
+            }
+            PlaybackStatusText.Text = state.Status switch
+            {
+                PLAYING => "재생 중", PAUSED => "일시정지", SEEKING => "위치 이동 중", _ => "재생 준비 중"
+            };
+            ShowSlider(state);
+            if (state.ActualPlaybackTime is { } time)
+            {
+                if (time.LocalDateTime.Date != _timelineDate &&
+                    time.LocalDateTime.Date >= StartDatePicker.SelectedDate &&
+                    time.LocalDateTime.Date <= EndDatePicker.SelectedDate)
+                {
+                    _timelineDate = time.LocalDateTime.Date;
+                    RenderTimeline();
+                }
+                UpdatePlayhead(time);
+                _details[0].Text = $"{time.LocalDateTime:yyyy-MM-dd HH:mm:ss.fff} · {PlaybackStatusText.Text}";
+            }
+            UpdateSingle(false);
         }
 
-        // 재생 위치 갱신
-        private void PositionTimer_Tick(
-            object? sender,
-            EventArgs e)
+        private void ShowSlider(PlaybackChannelState? state)
         {
-            if (!_player.IsPlaying ||
-                _currentRecording == null)
-                return;
-
-            long currentMilliseconds = _player.Time;
-
-            if (currentMilliseconds < 0)
-                return;
-
-            double currentSeconds =
-                currentMilliseconds / 1000.0;
-
+            double length = state?.Length?.TotalSeconds ?? 0;
+            if (Multi && state?.CurrentRecording is { } file)
+                length = Math.Min(length, (file.EndedAt - file.StartedAt).TotalSeconds);
+            bool valid = length > 0 && state?.Status is not (NO_RECORDING or ERROR or STOPPED);
             _isUpdatingSlider = true;
-
-            PlaybackPositionSlider.Value =
-                Math.Clamp(
-                    currentSeconds,
-                    PlaybackPositionSlider.Minimum,
-                    PlaybackPositionSlider.Maximum);
-
-            _isUpdatingSlider = false;
-
-            CurrentTimeText.Text =
-                FormatTime(currentSeconds);
-
-            DateTimeOffset actualTime =
-                _currentRecording.StartedAt.ToLocalTime()
-                    .AddSeconds(currentSeconds);
-
-            UpdatePlayhead(actualTime);
+            try
+            {
+                PlaybackPositionSlider.IsEnabled = valid;
+                PlaybackPositionSlider.Maximum = valid ? length : 1;
+                PlaybackPositionSlider.Value = valid
+                    ? Math.Clamp((state?.ActualOffset ?? state?.ExpectedOffset ?? _singleOffset).TotalSeconds, 0, length)
+                    : 0;
+                CurrentTimeText.Text = FormatTime(PlaybackPositionSlider.Value);
+                TotalTimeText.Text = FormatTime(length);
+            }
+            finally { _isUpdatingSlider = false; }
         }
 
-        // 사용자가 타임라인을 이동했을 때
-        private void PlaybackPositionSlider_ValueChanged(
-            object sender,
-            RoutedPropertyChangedEventArgs<double> e)
+        private void PlaybackPositionSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            if (_isUpdatingSlider ||
-                _currentRecording == null)
-                return;
-
-            if (!_player.IsSeekable)
-                return;
-
-            long targetMilliseconds =
-                (long)(e.NewValue * 1000);
-
-            _player.Time = targetMilliseconds;
-
-            CurrentTimeText.Text =
-                FormatTime(e.NewValue);
+            if (!_ready || _isUpdatingSlider || _isDisposed || !PlaybackPositionSlider.IsEnabled) return;
+            if (Multi)
+            {
+                if (ReferenceState?.CurrentRecording is not { } file) return;
+                SeekAll(file.StartedAt.AddSeconds(e.NewValue));
+            }
+            else if (_currentRecording != null)
+            {
+                _singleOffset = TimeSpan.FromSeconds(e.NewValue);
+                UpdateSingle(true);
+            }
         }
 
         // 시간 표시 형식
@@ -877,27 +550,43 @@ namespace VideoMonitor
         }
 
         // 창 종료 및 VLC 리소스 정리
-        private void RecordingWindow_Closed(
-            object? sender,
-            EventArgs e)
+        private async void RecordingWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+        {
+            if (_allowClose) return;
+            e.Cancel = true;
+            if (_shutdown != null) return;
+            IsEnabled = false;
+            await ShutdownAsync();
+            _allowClose = true;
+            Close();
+        }
+
+        internal Task ShutdownAsync() => _shutdown ??= ReleasePlaybackAsync();
+
+        private async Task ReleasePlaybackAsync()
         {
             _isDisposed = true;
-
             _positionTimer.Stop();
-
-            _player.Stop();
-
-            PlaybackVideoView.MediaPlayer = null;
-
-            _player.Playing -= Player_Playing;
-            _player.Paused -= Player_Paused;
-            _player.EndReached -= Player_EndReached;
-            _player.EncounteredError -= Player_EncounteredError;
-
-            _player.Dispose();
-            _playbackHandle?.Dispose();
-
-            // 공유 LibVLC 엔진은 여기서 Dispose 하지 않음
+            _positionTimer.Tick -= PositionTimer_Tick;
+            _multi.StatusChanged -= ShowStatus;
+            _multi.ChannelChanged -= ShowChannel;
+            _searchVersion++;
+            _search?.Cancel();
+            var drain = _multi.ShutdownAsync();
+            await Task.Yield();
+            await _searchTask;
+            await drain;
+            foreach (var view in _views)
+            {
+                view.MediaPlayer = null;
+                view.Dispose();
+            }
+            await Task.Run(() =>
+            {
+                foreach (var player in _players) player.Dispose();
+            });
+            await Task.WhenAll(_logs);
+            // 실시간 관제와 공유하는 LibVLC와 DatabaseService는 MainWindow가 소유한다.
         }
     }
 }
