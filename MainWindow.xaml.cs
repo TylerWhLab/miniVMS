@@ -65,6 +65,8 @@ namespace VideoMonitor
                 StringComparer.OrdinalIgnoreCase);
 
         private readonly CameraWatchdogService _watchdog = new();
+        private readonly CameraReconnectService _reconnect;
+        private CameraReconnectPolicy _reconnectPolicy = new();
         private readonly Dictionary<string, (TextBlock Title, TextBlock Status)> _tiles =
             new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<CameraGroup> _observedGroups = [];
@@ -103,6 +105,9 @@ namespace VideoMonitor
             CameraGroups.CollectionChanged += CameraListChanged;
             _watchdog.ResultUpdated += OnCameraResult;
             _watchdog.LogGenerated += OnCameraLog;
+            _reconnect = new CameraReconnectService(_watchdog, ReconnectAsync);
+            _reconnect.StateChanged += OnReconnectChanged;
+            _reconnect.LogGenerated += OnCameraLog;
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
 
@@ -392,7 +397,8 @@ namespace VideoMonitor
             TextBlock title, TextBlock status)
         {
             if (_libVlc == null) throw new InvalidOperationException("VLC 엔진 초기화 필요");
-            _streamSessions.Add(cameraId, new CameraStreamSession(cameraId, videoView, _libVlc, _watchdog));
+            _streamSessions.Add(cameraId, new CameraStreamSession(cameraId, videoView, _libVlc, _watchdog,
+                _reconnect, camera => !_stoppingMonitor && CameraGroups.Any(g => g.Cameras.Contains(camera))));
             _tiles.Add(cameraId, (title, status));
         }
 
@@ -405,7 +411,14 @@ namespace VideoMonitor
 
         private void CameraPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (e.PropertyName is nameof(Camera.CameraId) or nameof(Camera.RtspUrl) or nameof(Camera.Name))
+            if (e.PropertyName is nameof(Camera.CameraId) or nameof(Camera.RtspUrl))
+            {
+                // 주소 변경과 ID 교체는 다음 화면 갱신을 기다리지 않고 연결 의도를 철회한다.
+                SyncCameras();
+                QueueCameraRefresh();
+                return;
+            }
+            if (e.PropertyName == nameof(Camera.Name))
             {
                 _listChanged = true;
                 QueueCameraRefresh();
@@ -442,12 +455,39 @@ namespace VideoMonitor
         }
 
         private void OnCameraResult(CameraHealthResult _) => QueueCameraRefresh();
+        private void OnReconnectChanged(CameraReconnectState _) => QueueCameraRefresh();
+
+        private Task ReconnectAsync(string id, long expected, CancellationToken token) =>
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_isClosing || _stoppingMonitor || token.IsCancellationRequested) return Task.CompletedTask;
+                if (_listChanged) SyncCameras();
+                return _streamSessions.TryGetValue(id, out var session)
+                    ? session.ReconnectAsync(expected, token) : Task.CompletedTask;
+            }, DispatcherPriority.Normal, token).Task.Unwrap();
+
+        private void ReconnectSettings_Click(object sender, RoutedEventArgs e)
+        {
+            if (_stoppingMonitor || !_initialization.IsCompleted || _databaseService == null)
+            {
+                MessageBox.Show(this, "설정 저장 위치를 확인하려면 DB 초기화가 필요합니다.");
+                return;
+            }
+            var window = new CameraReconnectWindow(_databaseService, _reconnectPolicy) { Owner = this };
+            if (window.ShowDialog() != true) return;
+            _reconnectPolicy = window.Policy;
+            _reconnect.ApplyPolicy(_reconnectPolicy);
+            QueueCameraRefresh();
+        }
 
         private void OnCameraLog(string level, string message)
         {
-            // 감시 서비스의 단일 알림 작업에서만 추가한다. 종료할 때 남은 기록을 기다린다.
-            _cameraLogWrites.RemoveAll(task => task.IsCompleted);
-            _cameraLogWrites.Add(WriteCameraLogAsync(level, message));
+            var write = WriteCameraLogAsync(level, message);
+            lock (_cameraLogWrites)
+            {
+                _cameraLogWrites.RemoveAll(task => task.IsCompleted);
+                _cameraLogWrites.Add(write);
+            }
         }
 
         private async Task WriteCameraLogAsync(string level, string message)
@@ -468,14 +508,22 @@ namespace VideoMonitor
                 if (_listChanged) SyncCameras();
                 // Dispatcher 대기 중 교체된 세션의 결과를 화면에 다시 쓰지 않는다.
                 var results = _watchdog.GetAll().ToDictionary(x => x.CameraId, StringComparer.OrdinalIgnoreCase);
+                var retries = _reconnect.GetAll().Where(r =>
+                    results.GetValueOrDefault(r.CameraId)?.SessionId == r.ConnectionSessionId)
+                    .ToDictionary(r => r.CameraId, StringComparer.OrdinalIgnoreCase);
                 foreach (var camera in _observedCameras)
+                {
                     camera.Health = results.GetValueOrDefault(camera.CameraId);
+                    camera.Reconnect = retries.GetValueOrDefault(camera.CameraId);
+                }
                 foreach (var (id, tile) in _tiles)
                 {
                     var health = results.GetValueOrDefault(id);
+                    var retry = retries.GetValueOrDefault(id);
                     tile.Status.Text = health == null ? "●  연결 중지" :
-                        $"●  {health.StatusText}   {health.DurationText}";
-                    tile.Status.ToolTip = health?.IsFault == true ? health.LastErrorMessage : null;
+                        $"●  {health.StatusText}   {health.DurationText}   {retry?.Label}";
+                    tile.Status.TextTrimming = TextTrimming.CharacterEllipsis;
+                    tile.Status.ToolTip = $"{tile.Status.Text}   {retry?.LastErrorMessage ?? health?.LastErrorMessage}";
                     tile.Status.Foreground = health?.Status switch
                     {
                         CameraHealthStatus.ONLINE => Brushes.LightGreen,
@@ -491,7 +539,11 @@ namespace VideoMonitor
                 CameraSummaryText.Text = $"카메라 등록 {_observedCameras.Count}    감시 {active.Length}    " +
                     $"정상 {Count(CameraHealthStatus.ONLINE)}    연결 중 {Count(CameraHealthStatus.CONNECTING)}    " +
                     $"버퍼링 {Count(CameraHealthStatus.BUFFERING)}    장애 {active.Count(h => h.IsFault)}    " +
-                    $"중지 {_observedCameras.Count - active.Length}";
+                    $"중지 {_observedCameras.Count - active.Length}    |    " +
+                    (_reconnectPolicy.Enabled
+                        ? $"재접속 대기 {retries.Values.Count(r => r.ReconnectStatus == CameraReconnectStatus.WAITING)}    " +
+                          $"진행 {retries.Values.Count(r => r.ReconnectStatus is CameraReconnectStatus.RECONNECTING or CameraReconnectStatus.VERIFYING)}"
+                        : "자동 재접속 꺼짐");
             });
         }
 
@@ -570,6 +622,7 @@ namespace VideoMonitor
             {
                 if (!_isClosing && !_stoppingMonitor)
                 {
+                    _reconnect.Start(_reconnectPolicy);
                     _monitor.Start();
                     _automatic?.Start();
                 }
@@ -617,6 +670,12 @@ namespace VideoMonitor
 
                 // DB 테이블 초기화
                 await _databaseService.InitializeAsync();
+                try { _reconnectPolicy = await _databaseService.LoadReconnectPolicyAsync(); }
+                catch (Exception)
+                {
+                    _reconnectPolicy = new() { Enabled = false };
+                    AddLog("ERROR", "재접속 설정 읽기 실패 · 자동 재접속을 끕니다. 설정을 다시 저장하세요.");
+                }
                 var storage = new StorageManagementService(_recordingStoragePath);
                 _deletion = new RecordingDeletionService(_databaseService, storage);
                 await _deletion.RecoverAsync();
@@ -966,11 +1025,15 @@ namespace VideoMonitor
             CameraGroups.CollectionChanged -= CameraListChanged;
             UnsubscribeCameraList();
             _watchdog.ResultUpdated -= OnCameraResult;
-            var watching = _watchdog.StopAsync();
+            foreach (var session in _streamSessions.Values) session.BeginShutdown();
+            _reconnect.StateChanged -= OnReconnectChanged;
+            var reconnecting = _reconnect.StopAsync();
             var stopping = _automatic?.StopAsync();
             await Task.Yield();
             await _initialization;
-            await watching;
+            await reconnecting;
+            _reconnect.LogGenerated -= OnCameraLog;
+            await _watchdog.StopAsync();
             _watchdog.LogGenerated -= OnCameraLog;
             await Task.WhenAll(_cameraLogWrites);
             _cameraLogWrites.Clear();
@@ -1015,7 +1078,7 @@ namespace VideoMonitor
             Cam04VideoView.Dispose();
 
             // 3. 공유 VLC 엔진 정리
-            _libVlc?.Dispose();
+            if (_libVlc != null) await Task.Run(_libVlc.Dispose);
             _libVlc = null;
 
             // 4. 모든 카메라 녹화 서비스 정리(FFmpeg 프로세스 종료)

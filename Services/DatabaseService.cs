@@ -21,6 +21,7 @@ namespace VideoMonitor.Services
         private readonly NpgsqlDataSource _dataSource;
 
         private readonly string _automaticSettings;
+        private readonly string _reconnectSettings;
 
         public DatabaseService(string connectionString) : this(connectionString,
             Environment.GetEnvironmentVariable("VIDEOMONITOR_RECORDINGS") ?? @"C:\VideoMonitor\Recordings",
@@ -37,9 +38,37 @@ namespace VideoMonitor.Services
                 builder.Host, builder.Port, builder.Database, builder.Username, builder.SearchPath,
                 Root = Path.GetFullPath(recordingPath)
             });
-            _automaticSettings = Path.Combine(settingsDirectory,
-                $"retention-{Convert.ToHexString(SHA256.HashData(scope))}.json");
+            var key = Convert.ToHexString(SHA256.HashData(scope));
+            _automaticSettings = Path.Combine(settingsDirectory, $"retention-{key}.json");
+            _reconnectSettings = Path.Combine(settingsDirectory, $"reconnect-{key}.json");
             _dataSource = NpgsqlDataSource.Create(connectionString);
+        }
+
+        internal async Task<CameraReconnectPolicy> LoadReconnectPolicyAsync()
+        {
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(_reconnectSettings).ConfigureAwait(false);
+                var policy = JsonSerializer.Deserialize<CameraReconnectPolicy>(bytes)
+                    ?? throw new InvalidDataException("재접속 설정이 비어 있습니다.");
+                policy.Validate();
+                return policy;
+            }
+            catch (FileNotFoundException) { return new(); }
+            catch (DirectoryNotFoundException) { return new(); }
+        }
+
+        internal async Task SaveReconnectPolicyAsync(CameraReconnectPolicy policy)
+        {
+            policy.Validate();
+            Directory.CreateDirectory(Path.GetDirectoryName(_reconnectSettings)!);
+            var temp = _reconnectSettings + $".{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(policy)).ConfigureAwait(false);
+                File.Move(temp, _reconnectSettings, true);
+            }
+            finally { File.Delete(temp); }
         }
 
         // 데이터베이스 테이블 생성 및 초기화

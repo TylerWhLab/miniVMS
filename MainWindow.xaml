@@ -190,6 +190,8 @@
                                    Foreground="#60A5FA"
                                    TextWrapping="Wrap"
                                    Margin="0,5,0,0"/>
+                        <Button Content="자동 재접속 설정" Click="ReconnectSettings_Click"
+                                Background="#1E293B" BorderBrush="#475569" Margin="0,12,0,0"/>
 
                     </StackPanel>
 
@@ -254,6 +256,22 @@
                                         <TextBlock Text="{Binding Health.DurationText}" FontSize="11"
                                                    Margin="8,0,0,0" Foreground="#FCA5A5"/>
                                     </StackPanel>
+                                    <TextBlock Text="{Binding Reconnect.Label}" Foreground="#93C5FD"
+                                               FontSize="11" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding Reconnect.LastErrorMessage}" FontSize="10"
+                                               TextTrimming="CharacterEllipsis" Foreground="#FCA5A5"
+                                               ToolTip="{Binding Reconnect.LastErrorMessage}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Health.IsFault}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </StackPanel>
 
                             </DataTemplate>
@@ -562,6 +580,7 @@
                         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                             <TextBlock Text="EVENT LOG" FontSize="14" FontWeight="Bold"/>
                             <TextBlock x:Name="CameraSummaryText" Foreground="#CBD5E1"
+                                       TextWrapping="Wrap"
                                        HorizontalAlignment="Right" VerticalAlignment="Center"
                                        Text="카메라 등록 0    감시 0    정상 0    연결 중 0    버퍼링 0    장애 0    중지 0"/>
                         </DockPanel>
