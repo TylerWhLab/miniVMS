@@ -21,6 +21,8 @@ namespace VideoMonitor.Services
     {
         private readonly NpgsqlDataSource _dataSource;
 
+        internal string RecordingScope { get; }
+        private readonly StorageManagementService _storage;
         private readonly string _automaticSettings;
         private readonly string _reconnectSettings;
 
@@ -30,8 +32,10 @@ namespace VideoMonitor.Services
         {
         }
 
-        internal DatabaseService(string connectionString, string recordingPath, string settingsDirectory)
+        internal DatabaseService(string connectionString, string recordingPath, string settingsDirectory,
+            StorageManagementService? storage = null)
         {
+            _storage = storage ?? new StorageManagementService(recordingPath);
             var builder = new NpgsqlConnectionStringBuilder(connectionString);
             // 비밀번호를 포함하지 않는다. 다른 DB·스키마·저장소의 삭제 승인을 공유하지 않는다.
             var scope = JsonSerializer.SerializeToUtf8Bytes(new
@@ -40,6 +44,7 @@ namespace VideoMonitor.Services
                 Root = Path.GetFullPath(recordingPath)
             });
             var key = Convert.ToHexString(SHA256.HashData(scope));
+            RecordingScope = key;
             _automaticSettings = Path.Combine(settingsDirectory, $"retention-{key}.json");
             _reconnectSettings = Path.Combine(settingsDirectory, $"reconnect-{key}.json");
             if (builder.Timeout == 0) builder.Timeout = 15;
@@ -568,6 +573,13 @@ namespace VideoMonitor.Services
         internal async Task<DateTimeOffset> SaveRetentionPolicyAsync(RecordingRetentionPolicy policy)
         {
             policy.Validate();
+            policy = policy.Inputs;
+            if (policy.SpaceEnabled)
+            {
+                var disk = await Task.Run(_storage.GetDiskInfo);
+                if (policy.SpaceError(disk) is string error) throw new InvalidOperationException(error);
+                policy = policy with { Volume = new(disk.VolumeId, disk.TotalBytes) };
+            }
             await using var connection = await _dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await using var command = new NpgsqlCommand("""
@@ -592,14 +604,17 @@ namespace VideoMonitor.Services
             }
 
             // DB 저장과 같은 잠금 구간에서 원자적으로 교체한다. 커밋 실패 시 버전 불일치로 자동 삭제가 차단된다.
-            if (policy.AutoEnabled || policy.AutoAge || policy.AutoSpace ||
+            if (policy.SpaceEnabled || policy.AutoEnabled || policy.AutoAge || policy.AutoSpace ||
                 policy.IntervalMinutes != 60 || policy.RetryMinutes != 5 || policy.MaxFiles != 100 || policy.MaxGb != 10)
             {
                 await Task.Run(async () =>
                 {
+                    var saved = policy with { UpdatedAt = updated };
+                    if (policy.SpaceEnabled && saved.SpaceError(_storage.GetDiskInfo()) is string error)
+                        throw new InvalidOperationException(error);
                     Directory.CreateDirectory(Path.GetDirectoryName(_automaticSettings)!);
                     var temp = _automaticSettings + $".{Guid.NewGuid():N}.tmp";
-                    await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(policy with { UpdatedAt = updated }));
+                    await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(saved));
                     File.Move(temp, _automaticSettings, true);
                 });
             }
@@ -642,7 +657,7 @@ namespace VideoMonitor.Services
 
         // 녹화 파일 1개에 대한 데이터를 DB에 insert(영상 파일은 별도로 파일 시스템에 저장)
         public async Task<long> InsertRecordingAsync(
-            Recording recording)
+            Recording recording, CancellationToken token = default)
         {
             const string sql = """
         WITH inserted AS (
@@ -699,7 +714,7 @@ namespace VideoMonitor.Services
                 recording.ErrorMessage ?? (object)DBNull.Value);
 
             object? result =
-                await command.ExecuteScalarAsync();
+                await command.ExecuteScalarAsync(token);
 
             if (result == null || result == DBNull.Value)
             {

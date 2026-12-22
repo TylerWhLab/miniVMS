@@ -77,6 +77,8 @@ namespace VideoMonitor
 
         // 녹화 서비스
         private RecordingManager? _recordingManager;
+        private readonly CancellationTokenSource _registrationStop = new();
+        private Task _registrationWorker = Task.CompletedTask;
 
         private readonly string _recordingStoragePath =
             Environment.GetEnvironmentVariable("VIDEOMONITOR_RECORDINGS")
@@ -766,10 +768,21 @@ namespace VideoMonitor
                     "VIDEOMONITOR_FFMPEG")
                 ?? @"C:\VideoMonitor\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe";
 
+            if (_databaseService == null) return;
+            var journal = new RecordingJournal(_recordingStoragePath, _databaseService.RecordingScope);
+            string probe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(ffmpegPath))!, "ffprobe.exe");
+            bool databaseOffline = false;
+            _diagnostics.Updated += sample =>
+            {
+                if (databaseOffline && sample.Database == "ONLINE") journal.RequestRecovery();
+                databaseOffline = sample.Database == "ERROR";
+            };
+            _registrationWorker = Task.Run(() => journal.RunAsync(_databaseService, probe,
+                RecordingManager_LogGenerated, _registrationStop.Token));
             _recordingManager = new RecordingManager(
                 ffmpegPath,
                 _recordingStoragePath,
-                segmentSeconds: 30);
+                segmentSeconds: 30) { Journal = journal };
 
             // 녹화 파일 DB 저장 이벤트
             _recordingManager.SegmentCompleted +=
@@ -1040,6 +1053,7 @@ namespace VideoMonitor
             await playback;
             await diagnostics;
             await _initialization;
+            _registrationStop.Cancel();
             // 네이티브 플레이어 종료가 지연되어도 녹화 프로세스에는 종료를 요청한다.
             var recording = _recordingManager?.DisposeAsync().AsTask();
             await reconnecting;
@@ -1051,6 +1065,8 @@ namespace VideoMonitor
             if (stopping != null) await stopping;
             await Task.Run(_monitor.StopAsync);
             if (recording != null) await recording;
+            await _registrationWorker;
+            _registrationStop.Dispose();
             await Dispatcher.Yield(DispatcherPriority.Background);
             // 마지막 FFmpeg 세그먼트의 DB 기록도 디스패처가 살아 있을 때 완료한다.
             await ReleaseResourcesAsync();

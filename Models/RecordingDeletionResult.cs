@@ -1,9 +1,12 @@
 ﻿namespace VideoMonitor.Models;
 
-internal enum DeletionStatus { SUCCESS, FAILED, SKIPPED, RECOVERY_REQUIRED }
+internal enum DeletionStatus { SUCCESS, FAILED, SKIPPED, RECOVERY_REQUIRED, NOT_PROCESSED }
 
 internal sealed record RecordingDeletionItemResult(long RecordingId, string FilePath,
-    DeletionStatus Status, string Detail, long DeletedBytes = 0);
+    DeletionStatus Status, string Detail, long DeletedBytes = 0)
+{
+    internal bool MustStop => Status is DeletionStatus.FAILED or DeletionStatus.RECOVERY_REQUIRED;
+}
 
 internal sealed class RecordingDeletionResult(int requested)
 {
@@ -14,6 +17,9 @@ internal sealed class RecordingDeletionResult(int requested)
     public int Success { get; private set; }
     public int Failed { get; private set; }
     public int Skipped { get; private set; }
+    public int Unprocessed => Requested - Success - Failed - Skipped - Recovery;
+    public string? StopReason { get; set; }
+    public string? SpaceResult { get; set; }
     public int Recovery { get; private set; }
     public long DeletedBytes { get; private set; }
     public long? FreeSpaceChange { get; set; }
@@ -31,5 +37,5 @@ internal sealed class RecordingDeletionResult(int requested)
     }
 
     public override string ToString() =>
-        $"처리 {Items.Count}/{Requested}   성공 {Success}   실패 {Failed}   제외 {Skipped}   복구 필요 {Recovery}";
+        $"처리 {Requested - Unprocessed}/{Requested}   미처리 {Unprocessed}   성공 {Success}   실패 {Failed}   제외 {Skipped}   복구 필요 {Recovery} {StopReason} {SpaceResult}";
 }

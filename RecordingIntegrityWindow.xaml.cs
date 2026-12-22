@@ -40,6 +40,8 @@ namespace VideoMonitor
                 {
                     new
                     {
+                        ACTIVE = counts[ACTIVE],
+                        PENDING = counts[PENDING],
                         NORMAL = counts[NORMAL],
                         MISSING = counts[MISSING],
                         ORPHAN = counts[ORPHAN],
@@ -50,8 +52,8 @@ namespace VideoMonitor
                 };
                 UpdateResults();
                 StatusText.Text =
-                    $"전체 {result.Items.Count:N0}건  ·  이상 {result.Issues.Count:N0}건  ·  " +
-                    $"제외 {result.Skipped:N0}건 (미완료 이력, 쓰기 중 또는 최근 2분 내 생성·수정된 미등록 파일)";
+                    $"전체 {result.Items.Count:N0}건  ·  이상·보류 {result.Issues.Count:N0}건  ·  " +
+                    $"제외 {result.Skipped:N0}건 (삭제 이력, 검사 중 변경, 쓰기 중 또는 최근 2분 내 미등록 파일)";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {

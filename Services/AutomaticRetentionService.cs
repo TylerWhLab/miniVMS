@@ -20,8 +20,7 @@ internal sealed class AutomaticRetentionService(
         DatabaseService database, RecordingDeletionService deletion, Func<string[]> playing,
         Func<string, string, CancellationToken, Task> writeLog, TimeProvider? clock = null)
         : this(monitor, storage, token => database.LoadRetentionPolicyAsync(token: token),
-            () => deletion.RecoveryCompleted ? deletion.TryBegin() :
-                throw new InvalidOperationException("삭제 상태 복구 미완료 · 재점검 필요"),
+            deletion.BeginAutomatic,
             (policy, token) => new RecordingRetentionService(database, storage).PreviewAsync(policy, playing, token, true),
             (item, policy, trigger, check) => deletion.DeleteItemAsync(item, policy, playing, trigger, check),
             writeLog, clock) { }
@@ -247,7 +246,7 @@ internal sealed class AutomaticRetentionService(
         AutomaticRetentionTrigger trigger, DateTimeOffset start, long before, CancellationToken token)
     {
         var effective = policy.ForTrigger(trigger);
-        long minimum = checked(policy.MinimumGb * RecordingRetentionPolicy.Gb);
+        long minimum = policy.MinimumBytes;
         long budget = checked(policy.MaxGb * RecordingRetentionPolicy.Gb);
         var result = new RecordingDeletionResult(0);
         int excluded = 0;
@@ -260,6 +259,8 @@ internal sealed class AutomaticRetentionService(
         {
             token.ThrowIfCancellationRequested();
             var scan = await preview(effective, token);
+            if (effective.SpaceEnabled && scan.SpaceError != null)
+                throw new InvalidOperationException(scan.SpaceError);
             result = new(scan.CandidateCount);
             excluded = scan.ExcludedCount;
             var reasons = string.Join(", ", scan.Exclusions.Select(p => $"{p.Key} {p.Value}개"));
@@ -310,7 +311,7 @@ internal sealed class AutomaticRetentionService(
                 // 예약 이후의 복구 및 결과 커밋에는 종료 토큰을 전달하지 않는다.
                 var outcome = await delete(item, policy, trigger, SafeToContinue);
                 result.Add(outcome);
-                if (outcome.Status is DeletionStatus.RECOVERY_REQUIRED or DeletionStatus.FAILED)
+                if (outcome.MustStop)
                     throw new InvalidOperationException($"삭제 중단 · #{item.RecordingId} {outcome.Detail}");
                 if (token.IsCancellationRequested)
                 {
@@ -330,7 +331,7 @@ internal sealed class AutomaticRetentionService(
                     if (!effective.AgeEnabled) break;
                 }
             }
-            after = storage.GetFreeBytes();
+            after = ReadDisk(policy).FreeBytes;
             if (effective.SpaceEnabled && after >= minimum)
             {
                 await LogAsync("INFO", "최소 여유 공간 확보 완료");

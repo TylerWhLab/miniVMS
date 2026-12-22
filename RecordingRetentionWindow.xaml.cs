@@ -145,7 +145,9 @@ public partial class RecordingRetentionWindow : Window
                 Status.Text = "자동 삭제 승인을 취소했습니다. 정책을 저장하지 않았습니다.";
                 return;
             }
-            if (policy.AutoSpace && (!saved.AutoSpace || (policy.AutoEnabled && !saved.AutoEnabled) ||
+            bool volumeChanged = saved.DiskActive && (await Task.Run(() => _storage.Measure(saved))).Error != null;
+            if (_closed.IsCancellationRequested) return;
+            if (policy.AutoSpace && (volumeChanged || !saved.AutoSpace || (policy.AutoEnabled && !saved.AutoEnabled) ||
                 (policy.DiskActive && !saved.DiskActive)) &&
                 !Confirm("디스크 부족 시 보존 기간이 지나지 않은 영상도 오래된 순서로 삭제할 수 있습니다. 승인하시겠습니까?"))
             {
@@ -178,7 +180,8 @@ public partial class RecordingRetentionWindow : Window
         var policy = ReadPolicy();
         var saved = await _database.LoadRetentionPolicyAsync();
         var execution = _automatic.Status.LastExecution;
-        var result = await _service.PreviewAsync(policy, PlayingPaths, _closed.Token);
+        bool matches = policy == saved.Inputs;
+        var result = await _service.PreviewAsync(matches ? saved : policy, PlayingPaths, _closed.Token);
         if (_automatic.Status.LastExecution != execution)
         {
             ClearPreview();
@@ -188,12 +191,14 @@ public partial class RecordingRetentionWindow : Window
         string met = result.MeetsMinimum ? "충족" : "미달";
         Summary.Text = $"현재 여유 공간  {FormatBytes(result.FreeBytes)}     후보  {result.CandidateCount:N0}개" +
             $"     예상 확보  {FormatBytes(result.ReclaimedBytes)}     예상 여유 공간  {FormatBytes(result.ExpectedFreeBytes)}" +
-            $"     최소 {policy.MinimumGb:N0} GB  {met}" + (policy.SpaceEnabled ? "" : " (정책 꺼짐)");
+            $"     최소 {policy.MinimumGb:N0} GiB  {met}" + (policy.SpaceEnabled ? "" : " (정책 꺼짐)");
+        if (result.SpaceError != null)
+            Summary.Text = $"공간 기준 적용 불가 · {result.SpaceError} · 기간 후보 {result.CandidateCount:N0}개";
         Excluded.Text = $"검사 제외  {result.ExcludedCount:N0}개    " +
             string.Join("  ·  ", result.Exclusions.Select(p => $"{p.Key} {p.Value:N0}"));
         _items = result.Candidates;
         Candidates.ItemsSource = _items;
-        _previewPolicy = policy == (saved with { UpdatedAt = null }) ? saved : null;
+        _previewPolicy = matches ? saved : null;
         Status.Text = $"마지막 검사  {result.CheckedAt:yyyy-MM-dd HH:mm:ss}" +
             (_previewPolicy?.UpdatedAt == null ? "   삭제하려면 정책 저장 후 다시 검사하세요." : "");
     }
@@ -224,7 +229,7 @@ public partial class RecordingRetentionWindow : Window
         var policy = _previewPolicy;
         var selected = _items.Where(c => c.IsSelected).ToArray();
         if (_busy || policy?.UpdatedAt == null || selected.Length == 0 ||
-            ReadPolicy() != (policy with { UpdatedAt = null }))
+            ReadPolicy() != policy.Inputs)
             return;
         string estimate = FormatBytes(selected.Sum(c => c.FileSizeBytes));
         if (MessageBox.Show(this,
@@ -257,8 +262,8 @@ public partial class RecordingRetentionWindow : Window
                     $"예상 {estimate}  성공 파일 {FormatBytes(result.DeletedBytes)}  디스크 여유 변화 {delta}";
                 Details.ItemsSource = result.Items.Select(i =>
                     $"{i.Status}  #{i.RecordingId}  {i.Detail}  {i.FilePath}").ToArray();
-                Status.Text = "삭제 완료 · 저장소 및 미리보기 갱신 중…";
-                var ids = result.Items.Where(i => i.Status != DeletionStatus.SKIPPED)
+                Status.Text = result.StopReason ?? "삭제 완료 · 저장소 및 미리보기 갱신 중…";
+                var ids = result.Items.Where(i => i.Status is not (DeletionStatus.SKIPPED or DeletionStatus.NOT_PROCESSED))
                     .Select(i => i.RecordingId).ToHashSet();
                 foreach (var window in Application.Current.Windows.OfType<RecordingWindow>().ToArray())
                     window.InvalidateDeleted(ids);

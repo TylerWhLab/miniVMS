@@ -21,6 +21,14 @@ namespace VideoMonitor.Services
         private static readonly HashSet<string> ActiveSessions = new(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, string> ReservedSessions = new(StringComparer.OrdinalIgnoreCase);
 
+        internal RecordingJournal Journal { get; init; }
+        private bool _registrationBlocked;
+
+        internal static HashSet<string> SessionSnapshot()
+        {
+            lock (ActiveSessions) return new(ActiveSessions, ActiveSessions.Comparer);
+        }
+
         internal static bool ReserveDeletion(string path)
         {
             string prefix = Path.GetFileName(path).Split('_')[0];
@@ -93,6 +101,7 @@ namespace VideoMonitor.Services
         {
             _ffmpegPath = ffmpegPath;
             _recordingRoot = recordingRoot;
+            Journal = new RecordingJournal(recordingRoot, "");
             _segmentSeconds = segmentSeconds;
 
             if (_segmentSeconds <= 0)
@@ -140,6 +149,7 @@ namespace VideoMonitor.Services
             _cameraId = camera.CameraId;
             _stopRequested = false;
             _csvOffset = 0;
+            _registrationBlocked = false;
             _reportedFailures.Clear();
             string sessionId;
             lock (ActiveSessions)
@@ -297,7 +307,7 @@ namespace VideoMonitor.Services
         private string ProbePath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_ffmpegPath))!, "ffprobe.exe");
 
         // MP4 컨테이너와 첫 영상 스트림의 길이, 실제 패킷을 검사한다. 프레임 전체 디코딩은 하지 않는다.
-        internal static async Task<bool> VerifyVideoAsync(string probePath, string path)
+        internal static async Task<bool> VerifyVideoAsync(string probePath, string path, CancellationToken token = default)
         {
             using var probe = new Process
             {
@@ -318,7 +328,8 @@ namespace VideoMonitor.Services
                 while (await probe.StandardError.ReadLineAsync() != null) errors = true;
             }
             var drain = DrainErrorsAsync();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             try { await probe.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException)
             {
@@ -326,6 +337,7 @@ namespace VideoMonitor.Services
                 errors = true;
             }
             await drain;
+            token.ThrowIfCancellationRequested();
             var values = (await output).Trim().Split(',');
             return !errors && probe.ExitCode == 0 && values.Length == 2 &&
                 double.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
@@ -335,7 +347,7 @@ namespace VideoMonitor.Services
         // FFmpeg가 목록에 추가한 완성 행만 검사한다. 마지막 줄은 쓰기 도중일 수 있다.
         private async Task ProcessSegmentListAsync()
         {
-            if (_sessionListPath == null || _outputDirectory == null || _cameraId == null) return;
+            if (_registrationBlocked || _sessionListPath == null || _outputDirectory == null || _cameraId == null) return;
             if (!File.Exists(_sessionListPath)) return;
             RecordingRetentionService.CheckLinks(_sessionListPath);
             using var stream = new FileStream(_sessionListPath, FileMode.Open, FileAccess.Read,
@@ -350,44 +362,77 @@ namespace VideoMonitor.Services
             if (last < 0) return;
             foreach (var line in content[..last].Split('\n'))
             {
-                _csvOffset += Encoding.UTF8.GetByteCount(line) + 1;
+                long next = _csvOffset + Encoding.UTF8.GetByteCount(line) + 1;
                 var fields = ParseCsvLine(line.TrimEnd('\r'));
                 if (fields.Count != 3 || !double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var start) ||
                     !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var end) ||
                     !double.IsFinite(end - start) || end <= start || end - start > int.MaxValue ||
                     !TrySegment(fields[0], out var path, out var started))
                 {
+                    _csvOffset = next;
                     if (_reportedFailures.Add("format"))
                         LogGenerated?.Invoke("ERROR", $"{_cameraId} 녹화 목록의 경로 또는 시각 오류 · 등록 제외");
                     continue;
                 }
-                // 마지막 세그먼트도 일시적 공유 위반 또는 DB 응답 유실에 한 번만 다시 확인한다.
+                // 파일 검증과 영속화 성공 후에만 다음 행을 처리한다.
                 for (int attempt = 1; attempt <= 2; attempt++)
                 {
                     try
                     {
                         RecordingRetentionService.CheckLinks(path);
                         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        string stamp = RecordingRetentionService.ReadStamp(handle, path);
                         long size = RandomAccess.GetLength(handle);
                         bool valid = size > 0 && await VerifyVideoAsync(ProbePath, path);
+                        var ended = started.AddSeconds(end - start);
+                        if (ended <= started) throw new InvalidDataException("녹화 시간 오류");
                         var recording = new Recording
                         {
                             CameraId = _cameraId, FilePath = path, StartedAt = started,
-                            EndedAt = started.AddSeconds(end - start),
-                            DurationSeconds = (int)Math.Round(end - start), FileSizeBytes = size,
+                            EndedAt = ended,
+                            DurationSeconds = (int)Math.Round((ended - started).TotalSeconds), FileSizeBytes = size,
                             Status = valid ? "COMPLETED" : "ERROR",
                             ErrorMessage = valid ? null : "MP4 영상 검증 실패"
                         };
                         if (!valid) LogGenerated?.Invoke("ERROR", $"{_cameraId} MP4 검증 실패 · {Path.GetFileName(path)}");
-                        await PublishSegmentCompletedAsync(recording);
+                        Guid id = Journal.Save(recording, stamp);
+                        _csvOffset = next;
+                        await RegisterAsync(recording, id);
                         break;
                     }
                     catch (Exception ex)
                     {
-                        LogGenerated?.Invoke("ERROR", $"{_cameraId} 녹화 파일 검사 또는 DB 등록 실패 · " +
-                            $"{Path.GetFileName(path)} · {ex.GetType().Name} · {(attempt == 1 ? "재확인 예정" : "무결성 검사 필요")}");
-                        if (attempt == 1) await Task.Delay(1000);
+                        if (attempt == 1) { await Task.Delay(1000); continue; }
+                        _registrationBlocked = true;
+                        LogGenerated?.Invoke("ERROR", $"{_cameraId} 파일 검사·보류 저장 실패 · {ex.GetType().Name} · " +
+                            $"세션 등록 중단 · {Path.GetFileName(_sessionListPath)} 보존 · 수동 복구 필요");
+                        return;
                     }
+                }
+            }
+        }
+
+        private async Task RegisterAsync(Recording recording, Guid id)
+        {
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                try
+                {
+                    await PublishSegmentCompletedAsync(recording);
+                    if (recording.RecordingId <= 0)
+                    {
+                        Journal.RequestRecovery();
+                        LogGenerated?.Invoke("ERROR", $"{_cameraId} DB 등록 ID 미확인 · 보류 {id:N}");
+                        return;
+                    }
+                    Journal.Confirm(recording.FilePath, id);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt == 1) { await Task.Delay(1000); continue; }
+                    Journal.RequestRecovery();
+                    LogGenerated?.Invoke("ERROR", $"{_cameraId} DB 등록 확인 보류 · {id:N} · {ex.GetType().Name}");
                 }
             }
         }
@@ -413,7 +458,7 @@ namespace VideoMonitor.Services
             var handlers = SegmentCompleted;
 
             if (handlers == null)
-                return;
+                throw new InvalidOperationException("녹화 등록 처리기 없음");
 
             foreach (Delegate handler in handlers.GetInvocationList())
             {
@@ -422,7 +467,7 @@ namespace VideoMonitor.Services
         }
 
         // RFC4180 형식의 간단한 CSV 한 줄 파싱
-        private static List<string> ParseCsvLine(string line)
+        internal static List<string> ParseCsvLine(string line)
         {
             var fields = new List<string>();
 

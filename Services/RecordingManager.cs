@@ -13,6 +13,7 @@ namespace VideoMonitor.Services
         private readonly string _ffmpegPath;
         private readonly string _recordingRoot;
         private readonly int _segmentSeconds;
+        internal RecordingJournal Journal { get; init; }
 
         // 카메라별 녹화 서비스
         private readonly Dictionary<string, RecordingService>
@@ -72,6 +73,7 @@ namespace VideoMonitor.Services
         {
             _ffmpegPath = ffmpegPath;
             _recordingRoot = recordingRoot;
+            Journal = new RecordingJournal(recordingRoot, "");
             _segmentSeconds = segmentSeconds;
         }
 
@@ -146,7 +148,7 @@ namespace VideoMonitor.Services
             var service = new RecordingService(
                 _ffmpegPath,
                 _recordingRoot,
-                _segmentSeconds);
+                _segmentSeconds) { Journal = Journal };
 
             service.SegmentCompleted +=
                 ForwardSegmentCompletedAsync;
@@ -178,7 +180,7 @@ namespace VideoMonitor.Services
             var handlers = SegmentCompleted;
 
             if (handlers == null)
-                return;
+                throw new InvalidOperationException("녹화 등록 처리기 없음");
 
             foreach (Delegate handler in handlers.GetInvocationList())
             {
