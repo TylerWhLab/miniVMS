@@ -21,6 +21,15 @@ internal sealed class CameraReconnectService(CameraWatchdogService watchdog,
     private bool _started;
     private Task _notifier = Task.CompletedTask;
     private Task? _shutdown;
+    internal string ServiceState
+    {
+        get
+        {
+            lock (_sync)
+                return !_started || _shutdown != null || _notifier.IsCompleted ? "STOPPED" :
+                    _policy.Enabled ? "RUNNING" : "DISABLED";
+        }
+    }
 
     private sealed class Entry(CameraReconnectState state)
     {

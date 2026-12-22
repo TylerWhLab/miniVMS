@@ -34,13 +34,17 @@ namespace VideoMonitor
 
         private readonly DatabaseService _databaseService; // DB 연동
 
+        private readonly RecordingManager? _recordings;
+
         public CameraManagementWindow(
             ObservableCollection<CameraGroup> cameraGroups,
-            DatabaseService databaseService)
+            DatabaseService databaseService, RecordingManager? recordings = null)
         {
             CameraGroups = cameraGroups;
 
             _databaseService = databaseService;
+            _recordings = recordings;
+            Closing += (_, e) => { if (!IsEnabled) e.Cancel = true; };
 
             CameraItems = new ObservableCollection<Camera>(
                 CameraGroups.SelectMany(g => g.Cameras));
@@ -84,9 +88,15 @@ namespace VideoMonitor
 
             group = BuildingComboBox.SelectedItem as CameraGroup;
 
-            if (string.IsNullOrWhiteSpace(cameraId))
+            if (!RecordingService.ValidCameraId(cameraId))
             {
-                MessageBox.Show("카메라 ID를 입력하세요.");
+                MessageBox.Show("카메라 ID는 경로 기호 없는 폴더 이름으로 입력하세요.");
+                return false;
+            }
+
+            if (!RecordingService.ValidAddress(RtspUrlBox.Text.Trim()))
+            {
+                MessageBox.Show("호스트가 있는 RTSP 주소를 입력하세요.");
                 return false;
             }
 
@@ -138,6 +148,7 @@ namespace VideoMonitor
                 RtspUrl = RtspUrlBox.Text.Trim()
             };
 
+            IsEnabled = false;
             try
             {
                 // 1. 데이터베이스에 먼저 저장
@@ -164,8 +175,9 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 등록 실패\n{ex.Message}");
+                    $"카메라 등록 실패\n{ex.GetType().Name}");
             }
+            finally { IsEnabled = true; }
         }
 
         // 카메라 수정
@@ -208,8 +220,16 @@ namespace VideoMonitor
                 RtspUrl = RtspUrlBox.Text.Trim()
             };
 
-            string originalCameraId = _selectedCamera.CameraId;
+            Camera selected = _selectedCamera;
+            string originalCameraId = selected.CameraId;
+            if ((originalCameraId != cameraId || selected.RtspUrl != updatedCamera.RtspUrl) &&
+                _recordings?.HasSession(originalCameraId) == true)
+            {
+                MessageBox.Show("녹화 종료 후 카메라 ID 또는 주소를 변경하세요.");
+                return;
+            }
 
+            IsEnabled = false;
             try
             {
                 // 1. DB 데이터 수정
@@ -219,33 +239,34 @@ namespace VideoMonitor
 
                 // 2. 건물 그룹이 바뀌었다면 이동
                 CameraGroup? oldGroup = CameraGroups.FirstOrDefault(
-                    g => g.Cameras.Contains(_selectedCamera));
+                    g => g.Cameras.Contains(selected));
 
                 if (oldGroup != group)
                 {
-                    oldGroup?.Cameras.Remove(_selectedCamera);
-                    group.Cameras.Add(_selectedCamera);
+                    oldGroup?.Cameras.Remove(selected);
+                    group.Cameras.Add(selected);
                 }
 
                 // 3. 메모리 데이터 갱신
-                _selectedCamera.CameraId = updatedCamera.CameraId;
-                _selectedCamera.Name = updatedCamera.Name;
-                _selectedCamera.Building = updatedCamera.Building;
-                _selectedCamera.IpAddress = updatedCamera.IpAddress;
-                _selectedCamera.RtspUrl = updatedCamera.RtspUrl;
+                selected.CameraId = updatedCamera.CameraId;
+                selected.Name = updatedCamera.Name;
+                selected.Building = updatedCamera.Building;
+                selected.IpAddress = updatedCamera.IpAddress;
+                selected.RtspUrl = updatedCamera.RtspUrl;
 
                 CameraGrid.Items.Refresh();
 
                 LogGenerated?.Invoke(
-                    $"카메라 정보 수정: {_selectedCamera.DisplayName}");
+                    $"카메라 정보 수정: {selected.DisplayName}");
 
                 MessageBox.Show("카메라 정보가 수정되었습니다.");
             }
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 수정 실패\n{ex.Message}");
+                    $"카메라 수정 실패\n{ex.GetType().Name}");
             }
+            finally { IsEnabled = true; }
         }
 
 
@@ -260,6 +281,12 @@ namespace VideoMonitor
                 return;
             }
 
+            if (_recordings?.HasSession(_selectedCamera.CameraId) == true)
+            {
+                MessageBox.Show("녹화 종료 후 카메라를 삭제하세요.");
+                return;
+            }
+
             var result = MessageBox.Show(
                 $"{_selectedCamera.DisplayName} 카메라를 삭제하시겠습니까?",
                 "카메라 삭제",
@@ -271,6 +298,7 @@ namespace VideoMonitor
 
             Camera camera = _selectedCamera;
 
+            IsEnabled = false;
             try
             {
                 // 1. DB에서 삭제
@@ -297,8 +325,9 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 삭제 실패\n{ex.Message}");
+                    $"카메라 삭제 실패\n{ex.GetType().Name}");
             }
+            finally { IsEnabled = true; }
         }
 
 

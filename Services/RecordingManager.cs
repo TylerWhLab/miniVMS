@@ -19,13 +19,42 @@ namespace VideoMonitor.Services
             _services = new(
                 StringComparer.OrdinalIgnoreCase);
 
-        // 시작 작업 중인 카메라
-        private readonly HashSet<string> _starting =
-            new(StringComparer.OrdinalIgnoreCase);
-
+        // 같은 카메라의 시작과 종료만 순서대로 실행한다. 작업 실행 중에는 잠금을 잡지 않는다.
+        private readonly Dictionary<string, Task> _pending = new(StringComparer.OrdinalIgnoreCase);
+        private Task? _shutdown;
         private readonly object _sync = new();
 
-        private bool _disposed;
+        private Task Enqueue(string id, Func<Task> action)
+        {
+            lock (_sync)
+            {
+                ObjectDisposedException.ThrowIf(_shutdown != null, this);
+                var previous = _pending.GetValueOrDefault(id) ?? Task.CompletedTask;
+                var next = Task.Run(async () =>
+                {
+                    await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    await action();
+                });
+                _pending[id] = next;
+                _ = next.ContinueWith(done =>
+                {
+                    lock (_sync)
+                        if (_pending.GetValueOrDefault(id) == done) _pending.Remove(id);
+                }, TaskScheduler.Default);
+                return next;
+            }
+        }
+
+        internal (int? Processes, int? Cameras) Counts()
+        {
+            RecordingService[] snapshot;
+            lock (_sync) snapshot = _services.Values.ToArray();
+            var states = snapshot.Select(s => s.ProcessRunning).ToArray();
+            if (states.Any(state => state == null)) return (null, null);
+            int running = states.Count(state => state == true);
+            // 한 카메라에 한 녹화 프로세스. 실제 프레임 수신 여부와는 별개다.
+            return (running, running);
+        }
 
         // 녹화 완료 파일 이벤트
         public event Func<Recording, Task>? SegmentCompleted;
@@ -47,6 +76,11 @@ namespace VideoMonitor.Services
         }
 
         // 특정 카메라의 녹화 여부
+        internal bool HasSession(string id)
+        {
+            lock (_sync) return _services.ContainsKey(id) || _pending.ContainsKey(id);
+        }
+
         public bool IsRecording(string cameraId)
         {
             lock (_sync)
@@ -74,85 +108,34 @@ namespace VideoMonitor.Services
         }
 
         // 개별 카메라 녹화 시작
-        public async Task StartAsync(Camera camera)
+        public Task StartAsync(Camera camera)
         {
-            ObjectDisposedException.ThrowIf(
-                _disposed,
-                this);
+            var copy = new Camera { CameraId = camera.CameraId, RtspUrl = camera.RtspUrl };
+            return Enqueue(copy.CameraId, () => StartCoreAsync(copy));
+        }
 
-            RecordingService? previous = null;
-
-            RecordingService service;
-
-            string cameraId = camera.CameraId;
-
-            lock (_sync)
+        private async Task StartCoreAsync(Camera camera)
+        {
+            var id = camera.CameraId;
+            RecordingService? previous;
+            lock (_sync) previous = _services.GetValueOrDefault(id);
+            if (previous != null)
             {
-                if (_starting.Contains(cameraId))
-                {
-                    throw new InvalidOperationException(
-                        $"{cameraId} 녹화 시작 작업이 이미 진행 중입니다.");
-                }
-
-                if (_services.TryGetValue(
-                    cameraId,
-                    out RecordingService? existing))
-                {
-                    if (existing.IsRecording)
-                    {
-                        throw new InvalidOperationException(
-                            $"{cameraId}는 이미 녹화 중입니다.");
-                    }
-
-                    // 종료되었거나 비정상 종료된 이전 서비스 제거
-                    _services.Remove(cameraId);
-
-                    previous = existing;
-                }
-
-                _starting.Add(cameraId);
-
-                service = CreateRecordingService(cameraId);
-
-                _services[cameraId] = service;
+                if (previous.ProcessRunning != false)
+                    throw new InvalidOperationException($"{id}는 이미 녹화 중이거나 종료 확인이 필요합니다.");
+                await StopCoreAsync(id);
             }
 
+            var service = CreateRecordingService(id);
+            lock (_sync) _services[id] = service;
             try
             {
-                if (previous != null)
-                {
-                    await previous.DisposeAsync();
-                }
-
                 await service.StartAsync(camera);
-
-                LogGenerated?.Invoke(
-                    "INFO",
-                    $"{cameraId} 녹화 서비스 시작 완료");
             }
             catch
             {
-                lock (_sync)
-                {
-                    if (_services.TryGetValue(
-                        cameraId,
-                        out RecordingService? current) &&
-                        ReferenceEquals(current, service))
-                    {
-                        _services.Remove(cameraId);
-                    }
-                }
-
-                await service.DisposeAsync();
-
+                await StopCoreAsync(id);
                 throw;
-            }
-            finally
-            {
-                lock (_sync)
-                {
-                    _starting.Remove(cameraId);
-                }
             }
         }
 
@@ -175,9 +158,14 @@ namespace VideoMonitor.Services
 
             service.RecordingStateChanged += isRecording =>
             {
-                RecordingStateChanged?.Invoke(
-                    cameraId,
-                    isRecording);
+                RecordingStateChanged?.Invoke(cameraId, isRecording);
+                if (!isRecording)
+                {
+                    // 자발적 종료도 감시 작업이 끝나면 Process와 세션을 해제한다.
+                    lock (_sync)
+                        if (_shutdown == null)
+                            _ = Enqueue(cameraId, () => CleanupAsync(cameraId, service));
+                }
             };
 
             return service;
@@ -200,43 +188,23 @@ namespace VideoMonitor.Services
         }
 
         // 특정 카메라 녹화 정지
-        public async Task StopAsync(string cameraId)
+        public Task StopAsync(string cameraId) => Enqueue(cameraId, () => StopCoreAsync(cameraId));
+
+        private async Task StopCoreAsync(string id, RecordingService? expected = null)
         {
             RecordingService? service;
+            lock (_sync) service = _services.GetValueOrDefault(id);
+            if (service == null || (expected != null && expected != service)) return;
+            await service.DisposeAsync();
+            lock (_sync) _services.Remove(id);
+        }
 
-            lock (_sync)
-            {
-                if (_starting.Contains(cameraId))
-                {
-                    throw new InvalidOperationException(
-                        $"{cameraId} 녹화 시작 작업이 진행 중입니다.");
-                }
-
-                if (!_services.TryGetValue(
-                    cameraId,
-                    out service))
-                {
-                    return;
-                }
-
-                _services.Remove(cameraId);
-            }
-
-            try
-            {
-                await service.DisposeAsync();
-
-                LogGenerated?.Invoke(
-                    "INFO",
-                    $"{cameraId} 녹화 서비스 종료 완료");
-            }
+        private async Task CleanupAsync(string id, RecordingService? expected = null)
+        {
+            try { await StopCoreAsync(id, expected); }
             catch (Exception ex)
             {
-                LogGenerated?.Invoke(
-                    "ERROR",
-                    $"{cameraId} 녹화 종료 실패: {ex.Message}");
-
-                throw;
+                LogGenerated?.Invoke("ERROR", $"{id} 녹화 정리 실패 · {ex.GetType().Name}");
             }
         }
 
@@ -244,56 +212,30 @@ namespace VideoMonitor.Services
         public async Task StartAllAsync(
             IEnumerable<Camera> cameras)
         {
-            foreach (Camera camera in cameras)
+            await Task.WhenAll(cameras.Select(async camera =>
             {
-                try
-                {
-                    await StartAsync(camera);
-                }
+                try { await StartAsync(camera); }
                 catch (Exception ex)
                 {
-                    // 특정 카메라 실패가 다른 카메라에 영향을 주지 않도록 처리
-                    LogGenerated?.Invoke(
-                        "ERROR",
-                        $"{camera.CameraId} 녹화 시작 실패: {ex.Message}");
+                    LogGenerated?.Invoke("ERROR", $"{camera.CameraId} 녹화 시작 실패: {ex.Message}");
                 }
-            }
+            }));
         }
 
-        // 전체 카메라 녹화 정지
-        public async Task StopAllAsync()
+        public Task StopAllAsync()
         {
-            string[] cameraIds;
-
             lock (_sync)
             {
-                cameraIds = _services.Keys.ToArray();
-            }
-
-            foreach (string cameraId in cameraIds)
-            {
-                try
-                {
-                    await StopAsync(cameraId);
-                }
-                catch (Exception ex)
-                {
-                    LogGenerated?.Invoke(
-                        "ERROR",
-                        $"{cameraId} 녹화 정리 실패: {ex.Message}");
-                }
+                if (_shutdown != null) return _shutdown;
+                var ids = _services.Keys.Union(_pending.Keys, _services.Comparer).ToArray();
+                return Task.WhenAll(ids.Select(id => Enqueue(id, () => CleanupAsync(id))));
             }
         }
 
-        // 프로그램 종료 시 모든 리소스 정리
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-
-            await StopAllAsync();
+            lock (_sync)
+                return new ValueTask(_shutdown ??= StopAllAsync());
         }
     }
 }

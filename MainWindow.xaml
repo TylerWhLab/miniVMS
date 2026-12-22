@@ -192,6 +192,8 @@
                                    Margin="0,5,0,0"/>
                         <Button Content="자동 재접속 설정" Click="ReconnectSettings_Click"
                                 Background="#1E293B" BorderBrush="#475569" Margin="0,12,0,0"/>
+                        <Button Content="시스템 진단" Click="Diagnostics_Click"
+                                Background="#1E293B" BorderBrush="#475569" Margin="0,6,0,0"/>
 
                     </StackPanel>
 

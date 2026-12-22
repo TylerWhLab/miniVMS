@@ -48,7 +48,8 @@ namespace VideoMonitor.Services
                 ReservedSessions.Remove(Path.GetFileName(path).Split('_')[0]);
         }
 
-        private Process? _process;
+        private volatile Process? _process;
+        private string? _sessionId;
 
         private string? _cameraId;
         private string? _sessionListPath;
@@ -56,15 +57,12 @@ namespace VideoMonitor.Services
 
         private Task? _monitorTask;
 
-        private readonly SemaphoreSlim _segmentLock = new(1, 1);
-
-        private readonly HashSet<string> _processedFiles =
-            new(StringComparer.OrdinalIgnoreCase);
+        private long _csvOffset;
 
         private readonly HashSet<string> _reportedFailures =
             new(StringComparer.OrdinalIgnoreCase);
 
-        private bool _stopRequested;
+        private volatile bool _stopRequested;
         private bool _disposed;
 
         // 녹화 파일 완성 이벤트
@@ -76,19 +74,15 @@ namespace VideoMonitor.Services
         // 녹화 시작 및 종료 상태 통지
         public event Action<bool>? RecordingStateChanged;
 
-        public bool IsRecording
+        public bool IsRecording => ProcessRunning == true;
+        internal bool? ProcessRunning
         {
             get
             {
-                try
-                {
-                    return _process != null &&
-                           !_process.HasExited;
-                }
-                catch
-                {
-                    return false;
-                }
+                var process = _process;
+                try { return process != null && !process.HasExited; }
+                catch (InvalidOperationException) { return null; }
+                catch (System.ComponentModel.Win32Exception) { return null; }
             }
         }
 
@@ -106,67 +100,54 @@ namespace VideoMonitor.Services
                     nameof(segmentSeconds));
         }
 
-        // 녹화 시작
-        public Task StartAsync(Camera camera)
+        internal static bool ValidCameraId(string id) =>
+            !string.IsNullOrWhiteSpace(id) && id.Length <= 50 && id == id.Trim() &&
+            !id.EndsWith('.') && !id.Contains('%') && id.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+            !System.Text.RegularExpressions.Regex.IsMatch(id, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        internal static bool ValidAddress(string address) =>
+            Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "rtsp" && uri.Host.Length > 0 && uri.Port != 0 &&
+            !System.Linq.Enumerable.Any(address, char.IsControl);
+
+        private string CreateDirectory(string id)
+        {
+            if (!ValidCameraId(id)) throw new InvalidOperationException("녹화 카메라 ID 오류");
+            var now = DateTime.Now;
+            string path = Path.GetFullPath(_recordingRoot);
+            if (path.Contains('%')) throw new InvalidOperationException("녹화 경로에 %를 사용할 수 없습니다.");
+            string current = Path.GetPathRoot(path)!;
+            foreach (string part in Path.Combine(path, id, now.ToString("yyyy"), now.ToString("MM"),
+                         now.ToString("dd"))[current.Length..].Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Combine(current, part);
+                Directory.CreateDirectory(current);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("연결 디렉터리에는 녹화할 수 없습니다.");
+            }
+            return current;
+        }
+
+        public async Task StartAsync(Camera camera)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (IsRecording)
-            {
-                throw new InvalidOperationException(
-                    "이미 녹화가 진행 중입니다.");
-            }
-
-            if (!File.Exists(_ffmpegPath))
-            {
-                throw new FileNotFoundException(
-                    "FFmpeg 실행 파일을 찾을 수 없습니다.",
-                    _ffmpegPath);
-            }
-
-            if (!Uri.TryCreate(
-                camera.RtspUrl,
-                UriKind.Absolute,
-                out Uri? uri) ||
-                !uri.Scheme.Equals(
-                    "rtsp",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "올바른 RTSP 주소를 입력하세요.");
-            }
-
-            if (!string.IsNullOrWhiteSpace(_cameraId))
-            {
-                throw new InvalidOperationException(
-                    "기존 녹화 세션을 먼저 종료하세요.");
-            }
-
+            if (_process != null) throw new InvalidOperationException("기존 녹화 세션을 먼저 종료하세요.");
+            if (!File.Exists(_ffmpegPath) || !File.Exists(ProbePath))
+                throw new FileNotFoundException("FFmpeg와 같은 폴더의 ffprobe 실행 파일을 확인하세요.");
+            if (!ValidAddress(camera.RtspUrl)) throw new InvalidOperationException("RTSP 주소 오류");
+            _outputDirectory = CreateDirectory(camera.CameraId);
             _cameraId = camera.CameraId;
-
             _stopRequested = false;
-
-            _processedFiles.Clear();
+            _csvOffset = 0;
             _reportedFailures.Clear();
-
-            DateTime now = DateTime.Now;
-
-            // 카메라별 / 연도별 / 월별 / 일별 폴더
-            _outputDirectory = Path.Combine(
-                _recordingRoot,
-                camera.CameraId,
-                now.ToString("yyyy"),
-                now.ToString("MM"),
-                now.ToString("dd"));
-
-            Directory.CreateDirectory(_outputDirectory);
-
             string sessionId;
             lock (ActiveSessions)
             {
-                do { sessionId = Guid.NewGuid().ToString("N")[..8]; }
+                do { sessionId = Guid.NewGuid().ToString("N"); }
                 while (ReservedSessions.ContainsKey(sessionId) || !ActiveSessions.Add(sessionId));
             }
+            _sessionId = sessionId;
 
             _sessionListPath = Path.Combine(
                 _outputDirectory,
@@ -244,221 +225,185 @@ namespace VideoMonitor.Services
                 StartInfo = startInfo
             };
 
+            int reported = 0;
             process.ErrorDataReceived += (_, e) =>
             {
-                if (string.IsNullOrWhiteSpace(e.Data))
-                    return;
-
-                if (e.Data.Contains(
-                        "error",
-                        StringComparison.OrdinalIgnoreCase) ||
-                    e.Data.Contains(
-                        "failed",
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    LogGenerated?.Invoke(
-                        "WARNING",
-                        $"{camera.CameraId} FFmpeg: {e.Data}");
-                }
+                // stderr를 계속 비우되 주소, 인증정보, 서버 응답은 전달하지 않는다.
+                if (e.Data is { } line && (line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+                    line.Contains("failed", StringComparison.OrdinalIgnoreCase)) &&
+                    Interlocked.Exchange(ref reported, 1) == 0)
+                    LogGenerated?.Invoke("WARNING", $"{_cameraId} FFmpeg 입력 또는 저장 오류 감지");
             };
 
-            void ReleaseSession()
-            {
-                lock (ActiveSessions)
-                    ActiveSessions.Remove(sessionId);
-            }
-            process.EnableRaisingEvents = true;
-            process.Exited += (_, _) => ReleaseSession();
-            bool started = false;
             try
             {
-                if (!process.Start())
-                {
-                    throw new InvalidOperationException(
-                        "FFmpeg 프로세스를 시작하지 못했습니다.");
-                }
-
-                started = true;
-                process.BeginErrorReadLine();
-
+                if (!process.Start()) throw new InvalidOperationException("FFmpeg 시작 실패");
                 _process = process;
-
+                process.BeginErrorReadLine();
                 RecordingStateChanged?.Invoke(true);
-
-                // CSV 파일 감시 시작
-                _monitorTask = Task.Run(
-                    MonitorSegmentListAsync);
-
-                LogGenerated?.Invoke(
-                    "INFO",
-                    $"{camera.CameraId} 녹화 시작");
+                LogGenerated?.Invoke("INFO", $"{_cameraId} 녹화 시작");
+                _monitorTask = MonitorAsync(process);
             }
             catch
             {
-                if (!started) ReleaseSession();
+                if (_process != null) await TerminateAsync(process);
                 process.Dispose();
                 _process = null;
-                _cameraId = null;
+                ReleaseSession();
                 throw;
             }
-
-            return Task.CompletedTask;
         }
 
-        // 상위 관리 클래스에 종료 상태를 전달
-        private async Task MonitorSegmentListAsync()
+        private void ReleaseSession()
         {
-            Process? process = _process;
+            lock (ActiveSessions)
+                if (_sessionId != null) ActiveSessions.Remove(_sessionId);
+            _sessionId = null;
+        }
 
-            if (process == null)
-                return;
-
-            try
+        private async Task MonitorAsync(Process process)
+        {
+            var exit = process.WaitForExitAsync();
+            // 파일 검사나 DB 대기와 독립적으로 REC 해제를 통지한다.
+            async Task NotifyExitAsync()
             {
-                while (!process.HasExited)
-                {
-                    await ProcessSegmentListAsync();
-
-                    await Task.Delay(1000);
-                }
-
-                await ProcessSegmentListAsync();
-
-                if (!_stopRequested)
-                {
-                    LogGenerated?.Invoke(
-                        "ERROR",
-                        $"{_cameraId} FFmpeg 비정상 종료 " +
-                        $"(ExitCode: {process.ExitCode})");
-                }
+                await exit;
+                RecordingStateChanged?.Invoke(false);
+                bool normal = _stopRequested && process.ExitCode == 0;
+                LogGenerated?.Invoke(normal ? "INFO" : "ERROR",
+                    $"{_cameraId} FFmpeg {(normal ? "정상" : "비정상")} 종료 (ExitCode: {process.ExitCode})");
             }
+            var notification = NotifyExitAsync();
+            do
+            {
+                await ScanAsync();
+                if (exit.IsCompleted) break;
+                await Task.WhenAny(exit, Task.Delay(1000));
+            } while (!exit.IsCompleted);
+            await notification;
+            await ScanAsync();
+        }
+
+        private async Task ScanAsync()
+        {
+            try { await ProcessSegmentListAsync(); }
             catch (Exception ex)
             {
-                LogGenerated?.Invoke(
-                    "ERROR",
-                    $"{_cameraId} 녹화 감시 오류: {ex.Message}");
-            }
-            finally
-            {
-                RecordingStateChanged?.Invoke(false);
+                if (_reportedFailures.Add("csv"))
+                    LogGenerated?.Invoke("ERROR", $"{_cameraId} 녹화 목록 읽기 실패 · {ex.GetType().Name}");
             }
         }
 
-        // CSV 목록에서 완성된 파일 조회
+        private string ProbePath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_ffmpegPath))!, "ffprobe.exe");
+
+        // MP4 컨테이너와 첫 영상 스트림의 길이, 실제 패킷을 검사한다. 프레임 전체 디코딩은 하지 않는다.
+        internal static async Task<bool> VerifyVideoAsync(string probePath, string path)
+        {
+            using var probe = new Process
+            {
+                StartInfo = new ProcessStartInfo(probePath)
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    ArgumentList = { "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+                        "-select_streams", "v:0", "-count_packets", "-show_entries",
+                        "stream=duration,nb_read_packets", "-of", "csv=p=0", path }
+                }
+            };
+            if (!probe.Start()) return false;
+            var output = probe.StandardOutput.ReadToEndAsync();
+            bool errors = false;
+            async Task DrainErrorsAsync()
+            {
+                while (await probe.StandardError.ReadLineAsync() != null) errors = true;
+            }
+            var drain = DrainErrorsAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await probe.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException)
+            {
+                await TerminateAsync(probe);
+                errors = true;
+            }
+            await drain;
+            var values = (await output).Trim().Split(',');
+            return !errors && probe.ExitCode == 0 && values.Length == 2 &&
+                double.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) &&
+                double.IsFinite(seconds) && seconds > 0 && long.TryParse(values[1], out var packets) && packets > 0;
+        }
+
+        // FFmpeg가 목록에 추가한 완성 행만 검사한다. 마지막 줄은 쓰기 도중일 수 있다.
         private async Task ProcessSegmentListAsync()
         {
-            await _segmentLock.WaitAsync();
-
-            try
+            if (_sessionListPath == null || _outputDirectory == null || _cameraId == null) return;
+            if (!File.Exists(_sessionListPath)) return;
+            RecordingRetentionService.CheckLinks(_sessionListPath);
+            using var stream = new FileStream(_sessionListPath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            if (stream.Length < _csvOffset)
+                throw new InvalidDataException("녹화 목록이 변경되었습니다.");
+            if (stream.Length == _csvOffset) return;
+            stream.Position = _csvOffset;
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+            var content = await reader.ReadToEndAsync();
+            int last = content.LastIndexOf('\n');
+            if (last < 0) return;
+            foreach (var line in content[..last].Split('\n'))
             {
-                if (string.IsNullOrWhiteSpace(_sessionListPath) ||
-                    !File.Exists(_sessionListPath) ||
-                    string.IsNullOrWhiteSpace(_outputDirectory) ||
-                    string.IsNullOrWhiteSpace(_cameraId))
+                _csvOffset += Encoding.UTF8.GetByteCount(line) + 1;
+                var fields = ParseCsvLine(line.TrimEnd('\r'));
+                if (fields.Count != 3 || !double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var start) ||
+                    !double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var end) ||
+                    !double.IsFinite(end - start) || end <= start || end - start > int.MaxValue ||
+                    !TrySegment(fields[0], out var path, out var started))
                 {
-                    return;
+                    if (_reportedFailures.Add("format"))
+                        LogGenerated?.Invoke("ERROR", $"{_cameraId} 녹화 목록의 경로 또는 시각 오류 · 등록 제외");
+                    continue;
                 }
-
-                using var stream = new FileStream(
-                    _sessionListPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete);
-
-                using var reader = new StreamReader(stream);
-
-                string? line;
-
-                while ((line = await reader.ReadLineAsync()) != null)
+                // 마지막 세그먼트도 일시적 공유 위반 또는 DB 응답 유실에 한 번만 다시 확인한다.
+                for (int attempt = 1; attempt <= 2; attempt++)
                 {
-                    List<string> fields = ParseCsvLine(line);
-
-                    if (fields.Count != 3)
-                        continue;
-
-                    if (!double.TryParse(
-                        fields[1],
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out double startSeconds))
-                    {
-                        continue;
-                    }
-
-                    if (!double.TryParse(
-                        fields[2],
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out double endSeconds))
-                    {
-                        continue;
-                    }
-
-                    string filePath = fields[0];
-
-                    if (!Path.IsPathRooted(filePath))
-                    {
-                        filePath = Path.Combine(
-                            _outputDirectory,
-                            filePath);
-                    }
-
-                    filePath = Path.GetFullPath(filePath);
-
-                    if (_processedFiles.Contains(filePath))
-                        continue;
-
-                    var fileInfo = new FileInfo(filePath);
-
-                    // 완성된 파일이 실제로 존재하는지 확인
-                    if (!fileInfo.Exists || fileInfo.Length <= 0)
-                        continue;
-
-                    int duration = Math.Max(
-                        0,
-                        (int)Math.Round(
-                            endSeconds - startSeconds));
-
-                    DateTimeOffset startedAt =
-                        GetSegmentStartTime(filePath);
-
-                    var recording = new Recording
-                    {
-                        CameraId = _cameraId,
-                        FilePath = filePath,
-                        StartedAt = startedAt,
-                        EndedAt = startedAt.AddSeconds(duration),
-                        DurationSeconds = duration,
-                        FileSizeBytes = fileInfo.Length,
-                        Status = "COMPLETED"
-                    };
-
                     try
                     {
+                        RecordingRetentionService.CheckLinks(path);
+                        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        long size = RandomAccess.GetLength(handle);
+                        bool valid = size > 0 && await VerifyVideoAsync(ProbePath, path);
+                        var recording = new Recording
+                        {
+                            CameraId = _cameraId, FilePath = path, StartedAt = started,
+                            EndedAt = started.AddSeconds(end - start),
+                            DurationSeconds = (int)Math.Round(end - start), FileSizeBytes = size,
+                            Status = valid ? "COMPLETED" : "ERROR",
+                            ErrorMessage = valid ? null : "MP4 영상 검증 실패"
+                        };
+                        if (!valid) LogGenerated?.Invoke("ERROR", $"{_cameraId} MP4 검증 실패 · {Path.GetFileName(path)}");
                         await PublishSegmentCompletedAsync(recording);
-
-                        _processedFiles.Add(filePath);
-
-                        LogGenerated?.Invoke(
-                            "INFO",
-                            $"{_cameraId} 녹화 파일 생성 완료: " +
-                            $"{Path.GetFileName(filePath)}");
+                        break;
                     }
                     catch (Exception ex)
                     {
-                        if (_reportedFailures.Add(filePath))
-                        {
-                            LogGenerated?.Invoke(
-                                "ERROR",
-                                $"녹화 이력 처리 실패: {ex.Message}");
-                        }
+                        LogGenerated?.Invoke("ERROR", $"{_cameraId} 녹화 파일 검사 또는 DB 등록 실패 · " +
+                            $"{Path.GetFileName(path)} · {ex.GetType().Name} · {(attempt == 1 ? "재확인 예정" : "무결성 검사 필요")}");
+                        if (attempt == 1) await Task.Delay(1000);
                     }
                 }
             }
-            finally
-            {
-                _segmentLock.Release();
-            }
+        }
+
+        private bool TrySegment(string name, out string path, out DateTimeOffset started)
+        {
+            path = "";
+            started = default;
+            string prefix = _sessionId + "_";
+            string file = Path.GetFileName(name);
+            if (!file.StartsWith(prefix, StringComparison.Ordinal) || file.Length != prefix.Length + 19 ||
+                !file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                !DateTimeOffset.TryParseExact(file.Substring(prefix.Length, 15), "yyyyMMdd_HHmmss",
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out started)) return false;
+            path = Path.Combine(_outputDirectory!, file);
+            return name == file || string.Equals(path, name, StringComparison.OrdinalIgnoreCase);
         }
 
         // 녹화 완료 이벤트 전달
@@ -474,33 +419,6 @@ namespace VideoMonitor.Services
             {
                 await ((Func<Recording, Task>)handler)(recording);
             }
-        }
-
-        // 파일명에서 녹화 시작 시각 추출
-        private static DateTimeOffset GetSegmentStartTime(
-            string filePath)
-        {
-            string fileName =
-                Path.GetFileNameWithoutExtension(filePath);
-
-            if (fileName.Length >= 15)
-            {
-                string timestamp =
-                    fileName[^15..];
-
-                if (DateTime.TryParseExact(
-                    timestamp,
-                    "yyyyMMdd_HHmmss",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeLocal,
-                    out DateTime localTime))
-                {
-                    return new DateTimeOffset(localTime);
-                }
-            }
-
-            return new DateTimeOffset(
-                File.GetCreationTime(filePath));
         }
 
         // RFC4180 형식의 간단한 CSV 한 줄 파싱
@@ -546,81 +464,52 @@ namespace VideoMonitor.Services
             return fields;
         }
 
-        // 녹화 정상 종료
+        private static async Task TerminateAsync(Process process)
+        {
+            try { if (!process.HasExited) process.Kill(); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                // OS가 종료 요청을 거부해도 소유권을 버리거나 후속 녹화를 시작하지 않는다.
+                Trace.TraceError($"소유 프로세스 종료 확인 대기 · OS 오류 {ex.NativeErrorCode}");
+            }
+            await process.WaitForExitAsync();
+        }
+
         public async Task StopAsync()
         {
-            Process? process = _process;
-
-            if (process == null)
-                return;
-
-            _stopRequested = true;
-
-            try
+            var process = _process;
+            if (process == null) return;
+            if (!process.HasExited)
             {
-                if (!process.HasExited)
+                _stopRequested = true;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                try
                 {
-                    // FFmpeg에 정상 종료 명령 전달
-                    await process.StandardInput.WriteLineAsync("q");
-
-                    await process.StandardInput.FlushAsync();
-
-                    // 최대 15초 대기
-                    using var timeout =
-                        new CancellationTokenSource(
-                            TimeSpan.FromSeconds(15));
-
-                    try
-                    {
-                        await process.WaitForExitAsync(
-                            timeout.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // 정상 종료에 실패하면 프로세스 종료
-                        process.Kill(entireProcessTree: true);
-
-                        await process.WaitForExitAsync();
-                    }
+                    await process.StandardInput.WriteLineAsync("q".AsMemory(), timeout.Token);
+                    await process.StandardInput.FlushAsync(timeout.Token);
+                    await process.WaitForExitAsync(timeout.Token);
                 }
-
-                // 감시 작업 종료 대기
-                if (_monitorTask != null)
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException)
                 {
-                    await _monitorTask;
+                    if (!process.HasExited)
+                        LogGenerated?.Invoke("WARNING", $"{_cameraId} FFmpeg 정상 종료 실패 · 소유 프로세스만 종료");
+                    await TerminateAsync(process);
                 }
-
-                // 최종 파일 목록 한 번 더 확인
-                await ProcessSegmentListAsync();
-
-                LogGenerated?.Invoke(
-                    "INFO",
-                    $"{_cameraId} 녹화 정상 종료");
             }
-            finally
-            {
-                process.Dispose();
-
-                _process = null;
-                _monitorTask = null;
-                _cameraId = null;
-                _sessionListPath = null;
-                _outputDirectory = null;
-
-                RecordingStateChanged?.Invoke(false);
-            }
+            if (_monitorTask != null) await _monitorTask;
+            ReleaseSession();
+            _process = null;
+            process.Dispose();
+            _monitorTask = null;
+            _cameraId = _sessionListPath = _outputDirectory = null;
         }
 
         public async ValueTask DisposeAsync()
         {
-            if (_disposed)
-                return;
-
+            if (_disposed) return;
             await StopAsync();
-
             _disposed = true;
-
-            _segmentLock.Dispose();
         }
     }
 }

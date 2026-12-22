@@ -30,6 +30,7 @@ internal sealed class AutomaticRetentionService(
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private CancellationTokenSource? _source;
     private Task _worker = Task.CompletedTask;
+    internal bool IsRunning { get { lock (_sync) return !_worker.IsCompleted; } }
     private int _requested;
     private volatile bool _stopping;
     private volatile AutomaticRetentionStatus _status = new(DISABLED);
@@ -85,7 +86,7 @@ internal sealed class AutomaticRetentionService(
             _status = value;
         }
         try { StatusChanged?.Invoke(value); }
-        catch (Exception ex) { Trace.TraceError(ex.Message); }
+        catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
     }
 
     internal Task LogPolicyChangeAsync(RecordingRetentionPolicy policy) =>
@@ -95,7 +96,7 @@ internal sealed class AutomaticRetentionService(
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try { await writeLog(level, $"자동 정리 · {text}", timeout.Token); }
-        catch (Exception ex) { Trace.TraceError($"자동 정리 로그 실패 {ex.Message}"); }
+        catch (Exception ex) { Trace.TraceError($"자동 정리 로그 실패 {DatabaseService.FailureReason(ex)}"); }
     }
 
     private async Task RunAsync(CancellationToken token)
@@ -126,7 +127,7 @@ internal sealed class AutomaticRetentionService(
                             _retry = Now.AddMinutes(saved.RetryMinutes);
                         else
                             _retry = _scheduled = null;
-                        await BlockAsync(ERROR, ex.Message);
+                        await BlockAsync(ERROR, DatabaseService.FailureReason(ex));
                     }
                 }
                 if (!await timer.WaitForNextTickAsync(token)) break;
@@ -349,7 +350,7 @@ internal sealed class AutomaticRetentionService(
         }
         catch (Exception ex)
         {
-            stop = error = ex.Message;
+            stop = error = DatabaseService.FailureReason(ex);
             try { after = storage.GetFreeBytes(); }
             catch { after = null; }
         }

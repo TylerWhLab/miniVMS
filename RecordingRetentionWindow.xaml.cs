@@ -289,7 +289,7 @@ public partial class RecordingRetentionWindow : Window
         catch (Exception ex)
         {
             ClearPreview();
-            Status.Text = $"{action} 또는 화면 갱신 실패  {ex.Message}";
+            Status.Text = $"{action} 또는 화면 갱신 실패  {DatabaseService.FailureReason(ex)}";
         }
         finally
         {
