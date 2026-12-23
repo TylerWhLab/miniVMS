@@ -42,7 +42,7 @@
             <TextBlock Grid.Row="4" Text="최대 동시 재접속 카메라 수"/>
             <TextBox Grid.Row="4" Grid.Column="1" x:Name="ConcurrentBox"/>
         </Grid>
-        <TextBlock Text="사용자가 연결한 카메라에만 적용됩니다. 녹화는 별도로 관리됩니다."
+        <TextBlock Text="사용자가 연결한 관제에만 적용됩니다. 변경 저장 시 대기와 연결 시도를 취소하고 사용한 횟수는 유지합니다. 사용 중이면 복구 영상의 안정화 확인(10초)은 계속됩니다. 녹화는 별도입니다."
                    Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,12"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button Content="취소" IsCancel="True" Padding="20,7" Background="#334155" Foreground="White" BorderThickness="0"/>

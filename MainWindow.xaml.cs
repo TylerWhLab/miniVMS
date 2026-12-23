@@ -59,16 +59,9 @@ namespace VideoMonitor
         // 프로그램 종료 중인지 여부
         private volatile bool _isClosing;
 
-        // 카메라별 독립 영상 세션
-        private readonly Dictionary<string, CameraStreamSession>
-            _streamSessions = new(
-                StringComparer.OrdinalIgnoreCase);
-
         private readonly CameraWatchdogService _watchdog = new();
         private readonly CameraReconnectService _reconnect;
         private CameraReconnectPolicy _reconnectPolicy = new();
-        private readonly Dictionary<string, (TextBlock Title, TextBlock Status)> _tiles =
-            new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<CameraGroup> _observedGroups = [];
         private readonly HashSet<Camera> _observedCameras = [];
         private readonly List<Task> _cameraLogWrites = [];
@@ -99,6 +92,13 @@ namespace VideoMonitor
         {
             InitializeComponent();
 
+            _slots =
+            [
+                new(1, Cam01Tile, Cam01VideoView, Cam01Title, Cam01StatusText, Cam01RecordingStatusText),
+                new(2, Cam02Tile, Cam02VideoView, Cam02Title, Cam02StatusText, Cam02RecordingStatusText),
+                new(3, Cam03Tile, Cam03VideoView, Cam03Title, Cam03StatusText, Cam03RecordingStatusText),
+                new(4, Cam04Tile, Cam04VideoView, Cam04Title, Cam04StatusText, Cam04RecordingStatusText)
+            ];
             DataContext = this;
             _diagnostics = new SystemDiagnosticsService(
                 token => Dispatcher.InvokeAsync(ReadResources, DispatcherPriority.Background, token).Task,
@@ -125,7 +125,7 @@ namespace VideoMonitor
         private VmsDiagnostics ReadResources()
         {
             var recording = _recordingManager?.Counts();
-            return new(_streamSessions.Count, _recordingWindow?.PlayerCount ?? 0, recording?.Processes,
+            return new(_slots.Count(s => s.Session != null), _recordingWindow?.PlayerCount ?? 0, recording?.Processes,
                 recording?.Cameras, _watchdog.GetAll().Count(c => c.IsMonitoring && c.Status == CameraHealthStatus.ONLINE),
                 _reconnect.GetAll().Count(c => c.ReconnectStatus is CameraReconnectStatus.RECONNECTING or CameraReconnectStatus.VERIFYING),
                 _recordingWindow?.ProtectedFileCount ?? 0, _watchdog.IsRunning ? "RUNNING" : "STOPPED",
@@ -257,30 +257,8 @@ namespace VideoMonitor
 
 
         // 카메라 ID를 입력받으면 해당 영상 영역을 반환
-        private Border? GetCameraTile(string cameraId)
-        {
-            return cameraId switch
-            {
-                "CAM-01" => Cam01Tile,
-                "CAM-02" => Cam02Tile,
-                "CAM-03" => Cam03Tile,
-                "CAM-04" => Cam04Tile,
-
-                _ => null
-            };
-        }
-
-        // 전체 타일 반환
-        private Border[] GetAllCameraTiles()
-        {
-            return new[]
-            {
-                Cam01Tile,
-                Cam02Tile,
-                Cam03Tile,
-                Cam04Tile
-            };
-        }
+        private Border? GetCameraTile(string cameraId) => FindSlot(cameraId)?.Border;
+        private Border[] GetAllCameraTiles() => _slots.Select(s => s.Border).ToArray();
 
         // 현재 선택한 카메라 강조 표시(테두리 파란색)
         private void UpdateSelectedTile(string? cameraId)
@@ -403,7 +381,7 @@ namespace VideoMonitor
             SetQuadView();
         }
 
-        // 선택 화면 확대 버튼 클릭 이벤트 -> 좌측 CAM-01~04 중 원하는 카메라를 선택하고 버튼 클릭 시 확대
+        // 선택 화면 확대 버튼 클릭 이벤트 -> 좌측 목록에서 배정된 카메라를 선택하고 버튼 클릭 시 확대
         private void SingleView_Click(
             object sender,
             RoutedEventArgs e)
@@ -419,16 +397,6 @@ namespace VideoMonitor
 
             SetSingleCameraView(
                 SelectedCamera.CameraId);
-        }
-
-        // 상태와 로그를 MainWindow에 전달
-        private void RegisterStreamSession(string cameraId, VideoView videoView,
-            TextBlock title, TextBlock status)
-        {
-            if (_libVlc == null) throw new InvalidOperationException("VLC 엔진 초기화 필요");
-            _streamSessions.Add(cameraId, new CameraStreamSession(cameraId, videoView, _libVlc, _watchdog,
-                _reconnect, camera => !_isClosing && CameraGroups.Any(g => g.Cameras.Contains(camera))));
-            _tiles.Add(cameraId, (title, status));
         }
 
         private void CameraListChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -473,13 +441,7 @@ namespace VideoMonitor
                     if (_observedCameras.Add(camera)) camera.PropertyChanged += CameraPropertyChanged;
             }
 
-            foreach (var (id, session) in _streamSessions)
-            {
-                var camera = _observedCameras.FirstOrDefault(c =>
-                    StringComparer.OrdinalIgnoreCase.Equals(c.CameraId, id));
-                session.UpdateCamera(camera);
-                _tiles[id].Title.Text = camera?.DisplayName ?? $"{id} | 미등록";
-            }
+            SyncSlots();
             if (SelectedCamera != null) SelectedCameraText.Text = SelectedCamera.DisplayName;
         }
 
@@ -491,7 +453,7 @@ namespace VideoMonitor
             {
                 if (_isClosing || token.IsCancellationRequested) return Task.CompletedTask;
                 if (_listChanged) SyncCameras();
-                return _streamSessions.TryGetValue(id, out var session)
+                return FindSlot(id) is { Changing: false, Session: { } session }
                     ? session.ReconnectAsync(expected, token) : Task.CompletedTask;
             }, DispatcherPriority.Normal, token).Task.Unwrap();
 
@@ -544,26 +506,11 @@ namespace VideoMonitor
                     .ToDictionary(r => r.CameraId, StringComparer.OrdinalIgnoreCase);
                 foreach (var camera in _observedCameras)
                 {
+                    camera.Recording = _recordingManager == null ? false : _recordingManager.ProcessRunning(camera.CameraId);
                     camera.Health = results.GetValueOrDefault(camera.CameraId);
                     camera.Reconnect = retries.GetValueOrDefault(camera.CameraId);
                 }
-                foreach (var (id, tile) in _tiles)
-                {
-                    var health = results.GetValueOrDefault(id);
-                    var retry = retries.GetValueOrDefault(id);
-                    tile.Status.Text = health == null ? "●  연결 중지" :
-                        $"●  {health.StatusText}   {health.DurationText}   {retry?.Label}";
-                    tile.Status.TextTrimming = TextTrimming.CharacterEllipsis;
-                    tile.Status.ToolTip = $"{tile.Status.Text}   {retry?.LastErrorMessage ?? health?.LastErrorMessage}";
-                    tile.Status.Foreground = health?.Status switch
-                    {
-                        CameraHealthStatus.ONLINE => Brushes.LightGreen,
-                        CameraHealthStatus.CONNECTING => Brushes.LightSkyBlue,
-                        CameraHealthStatus.BUFFERING => Brushes.Gold,
-                        CameraHealthStatus.STALLED or CameraHealthStatus.OFFLINE or CameraHealthStatus.ERROR => Brushes.Salmon,
-                        _ => Brushes.LightGray
-                    };
-                }
+                foreach (var tile in _slots) tile.Refresh();
 
                 var active = results.Values.Where(h => h.IsMonitoring).ToArray();
                 int Count(CameraHealthStatus state) => active.Count(h => h.Status == state);
@@ -587,59 +534,8 @@ namespace VideoMonitor
                 "--no-video-title-show", "--stats", "--quiet");
             _watchdog.Start();
 
-            RegisterStreamSession(
-                "CAM-01",
-                Cam01VideoView, Cam01Title,
-                Cam01StatusText);
-
-            RegisterStreamSession(
-                "CAM-02",
-                Cam02VideoView, Cam02Title,
-                Cam02StatusText);
-
-            RegisterStreamSession(
-                "CAM-03",
-                Cam03VideoView, Cam03Title,
-                Cam03StatusText);
-
-            RegisterStreamSession(
-                "CAM-04",
-                Cam04VideoView, Cam04Title,
-                Cam04StatusText);
-
             ConnectionStateText.Text = "VLC READY";
         }
-
-        // 실제 스트림을 재생하는 메서드(RTSP 영상 재생 기능)
-        private async Task PlayCameraStreamAsync(Camera camera)
-        {
-            if (_isClosing) return;
-            if (!_streamSessions.TryGetValue(
-                camera.CameraId,
-                out CameraStreamSession? session))
-            {
-                AddLog(
-                    "WARNING",
-                    $"{camera.CameraId}는 현재 영상 출력 영역에 할당되지 않았습니다.");
-
-                return;
-            }
-
-            try
-            {
-                await session.StartAsync(camera);
-            }
-            catch (Exception ex)
-            {
-                AddLog(
-                    "ERROR",
-                    $"{camera.CameraId} 영상 연결 실패 ({ex.GetType().Name})");
-            }
-        }
-
-        
-
-
 
         // 프로그램 시작 시 DB 접속
         private async void MainWindow_Loaded(
@@ -814,40 +710,8 @@ namespace VideoMonitor
         }
 
         // 녹화 상태 전달
-        private void RecordingManager_RecordingStateChanged(
-            string cameraId,
-            bool isRecording)
-        {
-            if (_isClosing || Dispatcher.HasShutdownStarted)
-                return;
-
-            _ = Dispatcher.InvokeAsync(() =>
-            {
-                if (_isClosing) return;
-                TextBlock? statusText = cameraId switch
-                {
-                    "CAM-01" => Cam01RecordingStatusText,
-                    "CAM-02" => Cam02RecordingStatusText,
-                    "CAM-03" => Cam03RecordingStatusText,
-                    "CAM-04" => Cam04RecordingStatusText,
-                    _ => null
-                };
-
-                if (statusText == null)
-                    return;
-
-                isRecording = _recordingManager?.IsRecording(cameraId) == true;
-                statusText.Text = isRecording
-                    ? "REC: ON"
-                    : "REC: OFF";
-
-                statusText.Foreground = isRecording
-                    ? Brushes.Red
-                    : Brushes.LightGray;
-            });
-        }
-
-
+        // 늦은 이벤트의 bool 대신 Dispatcher에서 현재 소유 프로세스를 다시 조회한다.
+        private void RecordingManager_RecordingStateChanged(string cameraId, bool isRecording) => QueueCameraRefresh();
 
         // 녹화 시작 버튼
 
@@ -1118,7 +982,7 @@ namespace VideoMonitor
             if (_registrationUpdate != null) _diagnostics.Updated -= _registrationUpdate;
             _watchdog.ResultUpdated -= OnCameraResult;
             _reconnect.StateChanged -= OnReconnectChanged;
-            foreach (var session in _streamSessions.Values) session.BeginShutdown();
+            foreach (var slot in _slots) slot.Session?.BeginShutdown();
             var live = ShutdownSteps.RunAsync("관제", StopLiveAsync);
 
             bool initialized = await ShutdownSteps.RunAsync("초기화", () => _initialization);
@@ -1171,12 +1035,20 @@ namespace VideoMonitor
             _watchdog.LogGenerated -= OnCameraLog;
             if (!stopped) throw new InvalidOperationException("관제 작업 종료 미확인");
 
-            // 같은 타일에서만 작업 꼬리와 세마포어를 공유한다.
-            var releases = _streamSessions.Values.Select(session => ShutdownSteps.RunAsync(
-                "관제 플레이어", () => session.DisposeAsync().AsTask())).ToArray();
-            if ((await Task.WhenAll(releases)).Contains(false))
-                throw new InvalidOperationException("관제 플레이어 종료 미확인");
-            _streamSessions.Clear();
+            // 교체 작업이 반환한 뒤 각 슬롯의 플레이어와 화면을 순서대로 해제한다.
+            await _slotGate.WaitAsync();
+            try
+            {
+                var releases = _slots.Select(slot => ShutdownSteps.RunAsync("관제 슬롯", async () =>
+                {
+                    if (slot.Session != null) await slot.Session.DisposeAsync();
+                    slot.Session = null;
+                    slot.View.Dispose();
+                })).ToArray();
+                if ((await Task.WhenAll(releases)).Contains(false))
+                    throw new InvalidOperationException("관제 플레이어 종료 미확인");
+            }
+            finally { _slotGate.Release(); }
         }
 
 
@@ -1186,9 +1058,9 @@ namespace VideoMonitor
             RoutedEventArgs e)
         {
             if (_isClosing) return;
-            if (_databaseService == null)
+            if (!_initialization.IsCompleted || _databaseService == null)
             {
-                MessageBox.Show("데이터베이스에 연결되지 않았습니다.");
+                MessageBox.Show("데이터베이스 초기화 완료 후 다시 시도하세요.");
                 return;
             }
 
@@ -1204,7 +1076,23 @@ namespace VideoMonitor
                 AddLog("INFO", message);
             };
 
+            var previous = SelectedCamera;
             ShowSettingsDialog(window);
+            if (_isClosing) return;
+            SyncCameras();
+            if (previous != null && _observedCameras.Contains(previous))
+            {
+                var group = CameraGroups.First(g => g.Cameras.Contains(previous));
+                CameraTree.UpdateLayout();
+                if (CameraTree.ItemContainerGenerator.ContainerFromItem(group) is TreeViewItem parent)
+                {
+                    parent.IsExpanded = true;
+                    parent.UpdateLayout();
+                    if (parent.ItemContainerGenerator.ContainerFromItem(previous) is TreeViewItem item)
+                        item.IsSelected = true;
+                }
+            }
+            QueueCameraRefresh();
 
             // 삭제된 카메라 선택 상태 초기화
             if (SelectedCamera != null &&
@@ -1236,7 +1124,8 @@ namespace VideoMonitor
                 // 해당 카메라로 즉시 확대 화면 변경
                 if (_isSingleView)
                 {
-                    SetSingleCameraView(camera.CameraId);
+                    if (FindSlot(camera.CameraId) == null) SetQuadView();
+                    else SetSingleCameraView(camera.CameraId);
                 }
 
                 AddLog(
@@ -1270,7 +1159,7 @@ namespace VideoMonitor
         }
 
         // 연결 해제
-        // CAM-01을 중지해도 CAM-02, CAM-03, CAM-04는 영향을 받지 않음
+        // 관제 연결만 중지하고 녹화는 유지한다.
         private void DisconnectTest_Click(
             object sender,
             RoutedEventArgs e)
@@ -1282,9 +1171,7 @@ namespace VideoMonitor
                 return;
             }
 
-            if (!_streamSessions.TryGetValue(
-                SelectedCamera.CameraId,
-                out CameraStreamSession? session))
+            if (FindSlot(SelectedCamera.CameraId) is not { Changing: false, Session: { } session })
             {
                 AddLog(
                     "WARNING",

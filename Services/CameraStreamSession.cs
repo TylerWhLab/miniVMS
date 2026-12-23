@@ -22,6 +22,8 @@ internal sealed class CameraStreamSession : IAsyncDisposable
     private Task _tail = Task.CompletedTask;
     private long _revision;
     private bool _disposed, _stopping;
+    private Task? _release;
+    internal bool IsStopping => _stopping;
 
     internal CameraStreamSession(string cameraId, VideoView videoView, LibVLC libVlc,
         CameraWatchdogService watchdog, CameraReconnectService reconnect, Func<Camera, bool> registered)
@@ -161,9 +163,10 @@ internal sealed class CameraStreamSession : IAsyncDisposable
         finally { _playerAccess.Release(); }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_release ??= ReleaseAsync());
+
+    private async Task ReleaseAsync()
     {
-        if (_disposed) return;
         _disposed = true;
         BeginShutdown();
         _watchdog.Unregister(_cameraId);
@@ -172,6 +175,6 @@ internal sealed class CameraStreamSession : IAsyncDisposable
         _videoView.MediaPlayer = null;
         await Task.Run(_player.Dispose);
         _playerAccess.Dispose();
-        _videoView.Dispose();
+        // VideoView는 재배정 가능한 관제 슬롯이 소유한다.
     }
 }

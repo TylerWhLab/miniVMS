@@ -17,6 +17,11 @@ public sealed record CameraHealthResult(
     public TimeSpan? RecoveryDuration { get; init; }
     public bool CanRetry { get; init; } = true;
 
+    public string StatusDetail =>
+        $"관제 연결 요청 {ConnectionStartedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—"}\n" +
+        $"장애 시작 {FailureStartedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—"}  {DurationText}\n" +
+        $"최근 오류 {DiagnosticText.Redact(LastErrorMessage ?? "—")}";
+
     public string DurationText => FailureDuration is { } duration
         ? $"{(int)duration.TotalHours:00}:{duration:mm\\:ss}" : "";
 

@@ -54,8 +54,88 @@ namespace VideoMonitor
             DataContext = this;
 
             if (CameraGroups.Count > 0)
-                BuildingComboBox.SelectedIndex = 0;
+                GroupList.SelectedIndex = BuildingComboBox.SelectedIndex = 0;
         }
+
+        private static string ManagementError(Exception ex) => ex switch
+        {
+            Npgsql.PostgresException { SqlState: "23505" } => "같은 이름 또는 ID가 이미 존재합니다.",
+            Npgsql.PostgresException { SqlState: "23503" } => "소속 카메라 또는 참조 이력이 있어 삭제할 수 없습니다.",
+            Npgsql.PostgresException { SqlState: "23502" } => "선택한 그룹이 변경되었습니다. 앱을 다시 열어 확인하세요.",
+            Npgsql.PostgresException { SqlState: "22001" } => "입력 길이를 확인하세요.",
+            ArgumentException or InvalidOperationException => DatabaseService.SafeLog(ex.Message),
+            System.IO.IOException or System.IO.InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException => "녹화 등록 대기 상태를 확인할 수 없습니다.",
+            _ => $"DB 연결과 입력값을 확인하세요. ({ex.GetType().Name})"
+        };
+
+        private void GroupList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (GroupNameBox != null) GroupNameBox.Text = (GroupList.SelectedItem as CameraGroup)?.Name ?? "";
+        }
+
+        private async void Group_Click(object sender, RoutedEventArgs e)
+        {
+            if (Owner is MainWindow { IsShuttingDown: true }) return;
+            var selected = GroupList.SelectedItem as CameraGroup;
+            var name = GroupNameBox.Text.Trim();
+            if (sender != CreateGroup && selected == null)
+            {
+                MessageBox.Show(this, "그룹을 선택하세요.");
+                return;
+            }
+            if (sender == DeleteGroup)
+            {
+                if (selected!.Cameras.Count != 0)
+                {
+                    MessageBox.Show(this, "소속 카메라를 다른 그룹으로 먼저 이동하세요.");
+                    return;
+                }
+                if (MessageBox.Show(this, $"빈 그룹 ‘{selected.Name}’을 삭제하시겠습니까?", "그룹 삭제",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+            }
+            else if (CameraGroups.Any(g => (sender == CreateGroup || g != selected) &&
+                string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(this, "같은 그룹 이름이 있습니다.");
+                return;
+            }
+            if (!IsVisible || Owner is MainWindow { IsShuttingDown: true }) return;
+
+            IsEnabled = false;
+            try
+            {
+                if (sender == CreateGroup)
+                {
+                    var created = await _databaseService.CreateGroupAsync(name);
+                    CameraGroups.Add(created);
+                    GroupList.SelectedItem = created;
+                    if (_selectedCamera == null) BuildingComboBox.SelectedItem = created;
+                }
+                else if (sender == RenameGroup)
+                {
+                    await _databaseService.RenameGroupAsync(selected!, name);
+                    GroupNameBox.Text = selected!.Name;
+                }
+                else
+                {
+                    int index = GroupList.SelectedIndex;
+                    await _databaseService.DeleteGroupAsync(selected!);
+                    CameraGroups.Remove(selected!);
+                    GroupList.SelectedIndex = Math.Min(index, CameraGroups.Count - 1);
+                    if (BuildingComboBox.SelectedIndex < 0) BuildingComboBox.SelectedItem = GroupList.SelectedItem;
+                }
+                LogGenerated?.Invoke("카메라 그룹 변경 완료");
+            }
+            catch (Exception ex) { MessageBox.Show(this, ManagementError(ex), "그룹 변경 실패"); }
+            finally
+            {
+                IsEnabled = true;
+                if (Owner is MainWindow { IsShuttingDown: true }) Close();
+            }
+        }
+
+        private void NewCamera_Click(object sender, RoutedEventArgs e) => ResetForm();
 
         // 카메라 선택
         private void CameraGrid_SelectionChanged(
@@ -67,6 +147,8 @@ namespace VideoMonitor
             if (_selectedCamera == null)
                 return;
 
+            CameraIdBox.IsReadOnly = true;
+            AddCamera.IsEnabled = false;
             CameraIdBox.Text = _selectedCamera.CameraId;
             CameraNameBox.Text = _selectedCamera.Name;
             IpAddressBox.Text = _selectedCamera.IpAddress;
@@ -177,6 +259,7 @@ namespace VideoMonitor
                 CameraId = cameraId,
                 Name = name,
                 Building = group!.Name,
+                GroupId = group.Id,
                 IpAddress = IpAddressBox.Text.Trim(),
                 RtspUrl = address
             };
@@ -209,7 +292,7 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 등록 실패\n{ex.GetType().Name}");
+                    $"카메라 등록 실패\n{ManagementError(ex)}");
             }
             finally
             {
@@ -255,6 +338,7 @@ namespace VideoMonitor
                 CameraId = cameraId,
                 Name = name,
                 Building = group!.Name,
+                GroupId = group.Id,
                 IpAddress = IpAddressBox.Text.Trim(),
                 RtspUrl = address
             };
@@ -269,10 +353,10 @@ namespace VideoMonitor
                     != MessageBoxResult.Yes) return;
 
             string originalCameraId = selected.CameraId;
-            if ((originalCameraId != cameraId || selected.RtspUrl != updatedCamera.RtspUrl) &&
-                _recordings?.HasSession(originalCameraId) == true)
+            bool addressChanged = selected.RtspUrl != updatedCamera.RtspUrl;
+            if (originalCameraId != cameraId)
             {
-                MessageBox.Show("녹화 종료 후 카메라 ID 또는 주소를 변경하세요.");
+                MessageBox.Show(this, "등록된 카메라 ID는 변경할 수 없습니다.");
                 return;
             }
 
@@ -280,6 +364,8 @@ namespace VideoMonitor
             IsEnabled = false;
             try
             {
+                if (addressChanged && !await PrepareChangeAsync(selected)) return;
+                if (Owner is MainWindow { IsShuttingDown: true }) return;
                 // 1. DB 데이터 수정
                 await _databaseService.UpdateCameraAsync(
                     originalCameraId,
@@ -296,7 +382,7 @@ namespace VideoMonitor
                 }
 
                 // 3. 메모리 데이터 갱신
-                selected.CameraId = updatedCamera.CameraId;
+                selected.GroupId = group.Id;
                 selected.Name = updatedCamera.Name;
                 selected.Building = updatedCamera.Building;
                 selected.IpAddress = updatedCamera.IpAddress;
@@ -316,7 +402,7 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 수정 실패 · 원본을 다시 조회하고 필요하면 주소를 재입력하세요.\n{ex.GetType().Name}");
+                    $"카메라 수정 실패 · 원본을 다시 조회하고 필요하면 주소를 재입력하세요.\n{ManagementError(ex)}");
             }
             finally
             {
@@ -325,6 +411,13 @@ namespace VideoMonitor
             }
         }
 
+
+        internal async Task<bool> PrepareChangeAsync(Camera camera)
+        {
+            if (_recordings?.HasSession(camera.CameraId) == true)
+                throw new InvalidOperationException("녹화 종료 후 주소를 변경하거나 카메라를 삭제하세요.");
+            return Owner is not MainWindow main || await main.PrepareCameraChangeAsync(camera);
+        }
 
         // 카메라 삭제
         private async void DeleteButton_Click(
@@ -359,9 +452,8 @@ namespace VideoMonitor
             IsEnabled = false;
             try
             {
-                // 1. DB에서 삭제
-                await _databaseService.DeleteCameraAsync(
-                    camera.CameraId);
+                if (!await PrepareChangeAsync(camera) || Owner is MainWindow { IsShuttingDown: true }) return;
+                await _databaseService.DeleteCameraAsync(camera.CameraId, camera.AddressVersion);
 
                 // 2. 화면 데이터에서도 삭제
                 CameraGroup? group = CameraGroups.FirstOrDefault(
@@ -383,7 +475,7 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 삭제 실패\n{ex.GetType().Name}");
+                    $"카메라 삭제 실패\n{ManagementError(ex)}");
             }
             finally
             {
@@ -398,6 +490,9 @@ namespace VideoMonitor
         {
             CameraGrid.SelectedItem = null;
 
+            _selectedCamera = null;
+            CameraIdBox.IsReadOnly = false;
+            AddCamera.IsEnabled = true;
             CameraIdBox.Clear();
             CameraNameBox.Clear();
             IpAddressBox.Clear();
@@ -406,7 +501,7 @@ namespace VideoMonitor
             RtspUrlBox.Clear();
 
             if (CameraGroups.Count > 0)
-                BuildingComboBox.SelectedIndex = 0;
+                BuildingComboBox.SelectedIndex = Math.Max(0, GroupList.SelectedIndex);
         }
     }
 }

@@ -1,11 +1,23 @@
 ﻿
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 
 namespace VideoMonitor.Models
 {
-    public class CameraGroup // 카메라를 건물별로 관리하기 위한 클래스
+    public class CameraGroup : INotifyPropertyChanged // 카메라를 건물별로 관리하기 위한 클래스
     {
-        public string Name { get; set; }
+        public long Id { get; internal set; }
+        internal string Version { get; set; } = "";
+        public string Name { get; private set; }
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        internal void Rename(string name, string version)
+        {
+            Name = name;
+            Version = version;
+            foreach (var camera in Cameras) camera.Building = name;
+            PropertyChanged?.Invoke(this, new(nameof(Name)));
+        }
 
         public ObservableCollection<Camera> Cameras { get; }
             = new ObservableCollection<Camera>();

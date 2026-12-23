@@ -85,11 +85,32 @@ internal sealed class CameraReconnectService(CameraWatchdogService watchdog,
             {
                 if (!policy.Enabled && e.Source != null)
                     Log("INFO", "재접속 취소 · 사용자 설정 비활성화", e.State);
-                if (!policy.Enabled || !e.AttemptActive) e.Source?.Cancel();
-                if (!policy.Enabled) e.AttemptActive = false;
-                var status = !policy.Enabled ? DISABLED : e.Cancelled ? CANCELLED :
-                    e.Exhausted ? EXHAUSTED : e.State.ReconnectStatus is DISABLED or WAITING ? IDLE : e.State.ReconnectStatus;
+                // 이전 대기와 진행 시도를 무효화한다. 실행 중인 connect가 반환할 때까지
+                // Source와 동시성 슬롯을 유지하고 RunAsync.finally에서 최신 정책으로 재평가한다.
+                if (e.AttemptActive)
+                {
+                    var current = watchdog.GetStatus(e.State.CameraId);
+                    // 이미 프레임이 회복된 검증 단계에는 변경할 연결 제한이나 대기가 없다.
+                    // ON 유지 시 안정화까지 기존 점유와 자동 복구 판정을 유지한다.
+                    if (policy.Enabled && current is { Status: CameraHealthStatus.ONLINE } &&
+                        current.SessionId == e.State.ConnectionSessionId)
+                    {
+                        Set(e, e.State with { MaxAttempts = policy.MaxAttempts });
+                        Evaluate(e, current);
+                        continue;
+                    }
+                    e.AttemptActive = false;
+                    if (current is { Status: CameraHealthStatus.CONNECTING } &&
+                        current.SessionId == e.State.ConnectionSessionId)
+                        watchdog.Signal(current.CameraId, current.SessionId, StreamSignal.Cancelled);
+                }
+                // 이미 소진한 장애의 예산은 설정 변경으로 다시 열지 않는다.
+                var status = e.Cancelled ? CANCELLED : !policy.Enabled ? DISABLED :
+                    e.Exhausted ? EXHAUSTED : e.State.ReconnectStatus == RECOVERED ? RECOVERED : IDLE;
                 Set(e, e.State with { MaxAttempts = policy.MaxAttempts, ReconnectStatus = status, NextAttemptAt = null });
+                // Cancel은 순서 대기 중인 RunAsync의 finally를 동기 실행할 수도 있다.
+                // 재예약된 WAITING을 덮어쓰지 않도록 기존 상태부터 정리한다.
+                e.Source?.Cancel();
                 if (watchdog.GetStatus(e.State.CameraId) is { } h) Evaluate(e, h);
             }
             WakeWaiters();
