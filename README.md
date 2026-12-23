@@ -16,7 +16,7 @@ RTSP 실시간 영상과 녹화본을 다시 보는 WPF 데스크톱 프로젝�
 ## 2. 녹화
 ![녹화 화면](docs/screenshots/02_recording.png)
 <br>
-*· 녹화 버튼으로 개별 영상 또는 전체 영상 녹화가 가능하고 REC:ON 출력*
+*· 상단 녹화 버튼으로 개별 영상 또는 전체 영상 녹화가 가능하고 REC:ON 출력*
 - ffmpeg 녹화 기능 사용
 
 
@@ -27,6 +27,9 @@ RTSP 실시간 영상과 녹화본을 다시 보는 WPF 데스크톱 프로젝�
 
 
 ## 4. 녹화본 다시 보기
+![녹화검색버튼](docs/screenshots/04_01_playback_btn.png)
+<br>
+*· 녹화본 검색/재생 버튼*
 ![녹화본](docs/screenshots/04_playback.png)
 <br>
 *· 아래 빨간박스(24시간) 내에서 영상 유무 확인과 클릭 시 해당 시간대 녹화본이 재생*
