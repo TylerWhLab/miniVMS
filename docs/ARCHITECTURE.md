@@ -1,6 +1,6 @@
 # 실행 구조와 자원 수명
 
-`e87a081` 기준. `App.xaml`의 StartupUri는 `MainWindow.xaml`이다. XAML 이벤트를 창의 코드 비하인드가 받아 `Services/` 객체를 직접 조립하고 `Models/` 상태를 바인딩한다. `MainWindow.Slots.cs`와 `RecordingWindow.Multi.cs`는 각각 해당 창의 partial 클래스다. 별도 서버 계층이나 MVVM 프레임워크를 전제하지 않는다.
+`App.xaml`의 StartupUri는 `MainWindow.xaml`이다. XAML 이벤트를 창의 코드 비하인드가 받아 `Services/` 객체를 직접 조립하고 `Models/` 상태를 바인딩한다. `MainWindow.Slots.cs`와 `RecordingWindow.Multi.cs`는 각각 해당 창의 partial 클래스다. 별도 서버 계층이나 MVVM 프레임워크를 전제하지 않는다.
 
 ## A1 · 프로세스와 의존성
 
