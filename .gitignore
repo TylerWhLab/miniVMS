@@ -1,8 +1,73 @@
+# ========================================
+# .NET Build
+# ========================================
 bin/
 obj/
+artifacts/
+publish/
+*.binlog
+
+# ========================================
+# Visual Studio
+# ========================================
 .vs/
-*.csproj.user
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.rsuser
+
+# ========================================
+# IDE
+# ========================================
+.idea/
+
+# ========================================
+# Test & Validation
+# ========================================
+TestResults/
+coverage/
+*.coverage
+*.coveragexml
+*.trx
+/validation-output/
+
+# ========================================
+# Logs & Temporary Files
+# ========================================
+logs/
+*.log
+*.tmp
+*.bak
+*.dmp
+
+# ========================================
+# VMS Runtime Data
+# ========================================
+/recordings/
+/snapshots/
+/exports/
+
+# ========================================
+# Local Configuration & Secrets
+# ========================================
+.env
+.env.*
+!.env.example
+appsettings.Local.json
+appsettings.Development.local.json
+*.pfx
+*.p12
+
+# ========================================
+# Codex Local Documents
+# ========================================
 AGENTS.md
 PROJECT_STATUS.md
-Tests/
-WatchdogTests/
+
+# ========================================
+# OS
+# ========================================
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -6,6 +6,16 @@ using VideoMonitor.Models;
 using VideoMonitor.Services;
 using static VideoMonitor.Models.RecordingRetentionPolicy;
 
+try { await RunSuiteAsync(args); }
+catch (Exception error)
+{
+    // 예외 원문과 경로를 노출하지 않고 시험 실패를 호출자에게 전달한다.
+    Console.Error.WriteLine($"FAIL {error.GetType().Name} line {new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber()}");
+    Environment.ExitCode = 1;
+}
+
+static async Task RunSuiteAsync(string[] args)
+{
 // 자체 시험 프로세스만 FFmpeg 대역으로 사용한다.
 if (args.FirstOrDefault() == "-hide_banner")
 {
@@ -57,6 +67,10 @@ var storage = new StorageManagementService(root, () => offline ? throw new IOExc
     new StorageInfo { DriveName = volume, RecordingPath = root, TotalBytes = total, FreeBytes = free });
 await using var db = new DatabaseService(cs.ConnectionString, root, settings, storage);
 await db.InitializeAsync();
+// 전용 클러스터의 새 시험 스키마에만 FK 기준 행을 준비한다.
+var fixtureGroup = await db.CreateGroupAsync("건물 A");
+await db.SaveCameraAsync(new Camera { CameraId = "CAM-01", Name = "시험",
+    GroupId = fixtureGroup.Id, Building = fixtureGroup.Name, RtspUrl = "rtsp://127.0.0.1/test" }, false);
 var preview = new RecordingRetentionService(db, storage);
 var deletion = new RecordingDeletionService(db, storage);
 await deletion.RecoverAsync();
@@ -343,4 +357,5 @@ Check(attempts == 2 && Directory.GetFiles(blocked, "*.csv", SearchOption.AllDire
     Directory.GetFiles(blocked, "*.mp4", SearchOption.AllDirectories).Length == 1, "보류 저장 실패 시 CSV·영상 유지, 등록 차단");
 Check(!logs.Any(l => l.Contains("rtsp://")) && !File.ReadAllText(RecordingJournal.Marker(root, pending)).Contains("rtsp://"),
     "로그·보류 인증 주소 제외");
+}
 

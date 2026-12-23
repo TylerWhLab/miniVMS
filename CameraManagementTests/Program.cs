@@ -9,6 +9,16 @@ using VideoMonitor;
 using VideoMonitor.Models;
 using VideoMonitor.Services;
 
+try { await RunSuiteAsync(args); }
+catch (Exception error)
+{
+    // 예외 원문과 경로를 노출하지 않고 시험 실패를 호출자에게 전달한다.
+    Console.Error.WriteLine($"FAIL {error.GetType().Name} line {new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber()}");
+    Environment.ExitCode = 1;
+}
+
+static async Task RunSuiteAsync(string[] args)
+{
 // 녹화 상태 시험용 자식은 RTSP나 계정 정보를 읽거나 출력하지 않는다.
 if (args.FirstOrDefault() == "-hide_banner")
 {
@@ -298,4 +308,5 @@ async Task WindowsAsync()
     Check(!await replacement, "종료 우선");
     await closed.Task.WaitAsync(limit);
     Check(!watch.IsRunning && !manager.ActiveCameraIds.Any(), "관제·녹화 종료 완료");
+}
 }

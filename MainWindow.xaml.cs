@@ -130,7 +130,8 @@ namespace VideoMonitor
                 _reconnect.GetAll().Count(c => c.ReconnectStatus is CameraReconnectStatus.RECONNECTING or CameraReconnectStatus.VERIFYING),
                 _recordingWindow?.ProtectedFileCount ?? 0, _watchdog.IsRunning ? "RUNNING" : "STOPPED",
                 _reconnect.ServiceState, _monitor.IsRunning ? _monitor.LastResult?.Status.ToString() ?? "STARTING" : "STOPPED",
-                _automatic?.IsRunning == true ? _automatic.Status.State.ToString() : "STOPPED");
+                _automatic?.IsRunning == true ? _automatic.Status.State.ToString() : "STOPPED",
+                _recordingManager?.MeasureFfmpeg());
         }
 
         private void Diagnostics_Click(object sender, RoutedEventArgs e)
