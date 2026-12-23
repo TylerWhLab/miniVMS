@@ -36,6 +36,11 @@ namespace VideoMonitor.Models
             set => SetField(ref _ipAddress, value);
         }
 
+        internal bool AddressLocked { get; set; }
+        internal bool LegacyCredentials { get; set; }
+        internal DateTime? AddressVersion { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
         public string RtspUrl
         {
             get => _rtspUrl;
@@ -57,7 +62,7 @@ namespace VideoMonitor.Models
         }
 
         // TreeView에 표시할 이름
-        public string DisplayName => $"{CameraId} | {Name}";
+        public string DisplayName => DiagnosticText.Redact($"{CameraId} | {Name}");
 
         public event PropertyChangedEventHandler? PropertyChanged;
 

@@ -26,6 +26,7 @@ internal sealed class PlaybackChannel(LibVLC engine, MediaPlayer player,
     private Request? _latest;
     private PlaybackChannelState _state = new(0, IDLE);
     private CancellationTokenSource? _loading;
+    private Task? _cancelling;
     private volatile string? _protectedPath;
 
     internal PlaybackChannelState State { get { lock (_sync) return _state; } }
@@ -41,7 +42,7 @@ internal sealed class PlaybackChannel(LibVLC engine, MediaPlayer player,
             if (!change && file == null && _latest?.Empty == empty) return;
             long session = (_latest?.Session ?? 0) + (change || seek ? 1 : 0);
             long fileVersion = (_latest?.FileVersion ?? 0) + (change ? 1 : 0);
-            if (change) _ = _loading?.CancelAsync();
+            if (change) _cancelling ??= _loading?.CancelAsync();
             _latest = new(session, fileVersion, file, index, offset, paused, speed, multi, empty);
             if (file == null) _state = new(session, empty);
             else if (change || seek)
@@ -158,7 +159,17 @@ internal sealed class PlaybackChannel(LibVLC engine, MediaPlayer player,
             if (!await validate(file, limit.Token)) throw new InvalidDataException();
             if (!File.Exists(file.FilePath)) throw new FileNotFoundException();
         }
-        finally { lock (_sync) _loading = null; }
+        finally
+        {
+            Task? cancelling;
+            lock (_sync)
+            {
+                _loading = null;
+                cancelling = _cancelling;
+                _cancelling = null;
+            }
+            if (cancelling != null) await cancelling;
+        }
         if (!Current(request))
         {
             CloseFile();
@@ -283,7 +294,7 @@ internal sealed class PlaybackChannel(LibVLC engine, MediaPlayer player,
         lock (_sync)
         {
             _closed = true;
-            _ = _loading?.CancelAsync();
+            _cancelling ??= _loading?.CancelAsync();
             _queue.Writer.TryComplete();
             worker = _worker;
         }

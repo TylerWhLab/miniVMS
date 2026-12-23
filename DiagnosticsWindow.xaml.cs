@@ -21,7 +21,7 @@ public partial class DiagnosticsWindow : Window
     private void Refresh(SystemDiagnosticsSnapshot sample)
     {
         if (!Dispatcher.HasShutdownStarted)
-            Dispatcher.InvokeAsync(() => { if (IsVisible) ShowSample(sample); });
+            Dispatcher.InvokeAsync(() => { if (!_stopping && IsVisible) ShowSample(sample); });
     }
 
     private void ShowSample(SystemDiagnosticsSnapshot s)
@@ -46,15 +46,24 @@ public partial class DiagnosticsWindow : Window
         ExportButton.IsEnabled = !_exporting;
     }
 
-    private bool _exporting;
+    private bool _exporting, _stopping;
+
+    internal void PrepareForShutdown()
+    {
+        _stopping = true;
+        IsEnabled = false;
+        _service.Updated -= Refresh;
+    }
+
     private async void Export_Click(object sender, RoutedEventArgs e)
     {
+        if (_stopping || _exporting) return;
         var dialog = new SaveFileDialog
         {
             Filter = "CSV|*.csv", FileName = $"VideoMonitor-{DateTime.Now:yyyyMMdd-HHmmss}.csv",
             OverwritePrompt = false
         };
-        if (dialog.ShowDialog(this) != true) return;
+        if (dialog.ShowDialog(this) != true || _stopping) return;
         _exporting = true;
         ExportButton.IsEnabled = false;
         try { await _service.ExportAsync(dialog.FileName); }

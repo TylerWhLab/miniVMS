@@ -160,7 +160,11 @@ internal sealed class MultiChannelPlaybackService(IReadOnlyList<PlaybackChannel>
         Tracks = [];
     }
 
-    internal async Task ShutdownAsync()
+    private Task? _shutdown;
+
+    internal Task ShutdownAsync() => _shutdown ??= DrainAsync();
+
+    private async Task DrainAsync()
     {
         if (_closed) return;
         Stop();

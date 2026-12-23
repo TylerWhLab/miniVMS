@@ -14,6 +14,9 @@ public partial class RecordingRetentionWindow : Window
     private readonly AutomaticRetentionService _automatic;
     private AutomaticRetentionResult? _shownExecution;
     private readonly CancellationTokenSource _closed = new();
+    private readonly WindowWork _work;
+    private Task _active = Task.CompletedTask;
+    private Task? _cancel;
     private bool _busy;
     private readonly StorageManagementService _storage;
     private RecordingRetentionPolicy? _previewPolicy;
@@ -21,10 +24,11 @@ public partial class RecordingRetentionWindow : Window
     internal bool IsDeleting { get; private set; }
 
     internal RecordingRetentionWindow(DatabaseService database, StorageManagementService storage,
-        RecordingDeletionService deletion, AutomaticRetentionService automatic)
+        RecordingDeletionService deletion, AutomaticRetentionService automatic, WindowWork work)
     {
         InitializeComponent();
         _storage = storage;
+        _work = work;
         Closing += (_, e) =>
         {
             if (IsDeleting)
@@ -37,11 +41,20 @@ public partial class RecordingRetentionWindow : Window
         _automatic.StatusChanged += OnAutomaticChanged;
         _shownExecution = automatic.Status.LastExecution;
         ShowAutomatic(automatic.Status);
-        Closed += (_, _) =>
+        Closed += async (_, _) =>
         {
-            _closed.Cancel();
-            _automatic.StatusChanged -= OnAutomaticChanged;
+            PrepareForShutdown();
+            try { await Task.WhenAll(_active, _cancel!); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError(DatabaseService.FailureReason(ex)); }
+            finally { _closed.Dispose(); }
         };
+    }
+
+    internal void PrepareForShutdown()
+    {
+        IsEnabled = false;
+        _automatic.StatusChanged -= OnAutomaticChanged;
+        _cancel ??= _work.Run(_closed.CancelAsync);
     }
 
     private void OnAutomaticChanged(AutomaticRetentionStatus status)
@@ -155,6 +168,7 @@ public partial class RecordingRetentionWindow : Window
                 Status.Text = "디스크 부족 자동 정리 승인을 취소했습니다. 정책을 저장하지 않았습니다.";
                 return;
             }
+            if (_closed.IsCancellationRequested) return;
             var time = await _database.SaveRetentionPolicyAsync(policy);
             if (Owner is StorageWindow owner)
                 owner.RequestDiskCheck();
@@ -239,6 +253,7 @@ public partial class RecordingRetentionWindow : Window
             MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
+        if (_closed.IsCancellationRequested) return;
         IsDeleting = true;
         try
         {
@@ -257,6 +272,7 @@ public partial class RecordingRetentionWindow : Window
                 });
                 var result = await _deletion
                     .DeleteAsync(selected, policy, PlayingPaths, progress);
+                if (_closed.IsCancellationRequested) return;
                 string delta = result.FreeSpaceChange is long bytes ? $"{bytes:+#,0;-#,0;0} B" : "확인 불가";
                 ResultSummary.Text = $"{result.StartedAt:HH:mm:ss}~{result.EndedAt:HH:mm:ss}  {result}  " +
                     $"예상 {estimate}  성공 파일 {FormatBytes(result.DeletedBytes)}  디스크 여유 변화 {delta}";
@@ -279,10 +295,14 @@ public partial class RecordingRetentionWindow : Window
         }
     }
 
-    private async Task RunAsync(string action, Func<Task> work)
+    private Task RunAsync(string action, Func<Task> work)
     {
-        if (_busy)
-            return;
+        if (_busy || _closed.IsCancellationRequested) return Task.CompletedTask;
+        return _active = _work.Run(() => RunCoreAsync(action, work));
+    }
+
+    private async Task RunCoreAsync(string action, Func<Task> work)
+    {
         _busy = true;
         ControlsPanel.IsEnabled = false;
         ClearPreview();

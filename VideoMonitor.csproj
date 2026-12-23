@@ -9,7 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="Tests\**\*.cs;WatchdogTests\**\*.cs;SafetyTests\**\*.cs" />
+    <Compile Remove="Tests\**\*.cs;WatchdogTests\**\*.cs;SafetyTests\**\*.cs;ShutdownTests\**\*.cs" />
+    <InternalsVisibleTo Include="ShutdownTests" />
     <Folder Include="Client\" />
     <Folder Include="Api\" />
     <Folder Include="Core\" />

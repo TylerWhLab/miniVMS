@@ -14,6 +14,7 @@ internal sealed class StorageMonitoringService(
 {
     private readonly object _sync = new();
     private CancellationTokenSource? _source;
+    private Task? _cancel;
     private Task _worker = Task.CompletedTask;
     private TaskCompletionSource _request = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile StorageMonitoringResult? _last;
@@ -42,6 +43,7 @@ internal sealed class StorageMonitoringService(
             _request = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = new CancellationTokenSource();
             _source = source;
+            _cancel = null;
             _worker = Task.Run(() => RunAsync(source));
         }
     }
@@ -50,14 +52,14 @@ internal sealed class StorageMonitoringService(
     internal void CheckNow()
     {
         lock (_sync)
-            _request.TrySetResult();
+            if (_source != null && _cancel == null) _request.TrySetResult();
     }
 
     internal Task StopAsync()
     {
         lock (_sync)
         {
-            _source?.Cancel();
+            _cancel ??= _source?.CancelAsync();
             return _worker;
         }
     }
@@ -94,12 +96,13 @@ internal sealed class StorageMonitoringService(
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
-            await LogAsync("INFO", $"디스크 자동 감시 종료 · {DateTime.Now:yyyy-MM-dd HH:mm:ss}", default);
+            await LogAsync("INFO", $"디스크 자동 감시 종료 · {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             lock (_sync)
             {
                 _source = null;
-                source.Dispose();
             }
+            try { if (_cancel != null) await _cancel; }
+            finally { source.Dispose(); }
         }
     }
 
@@ -168,16 +171,12 @@ internal sealed class StorageMonitoringService(
         bool toggled = _enabled.HasValue && policy != null && _enabled != policy.SpaceEnabled;
         if (policy != null) _enabled = policy.SpaceEnabled;
 
-        try { ResultUpdated?.Invoke(current); }
-        catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
-        if (changed)
-        {
-            try { StatusChanged?.Invoke(previous, current); }
-            catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
-        }
+        // 발행 시점부터 이 검사에 속한 로그는 종료 토큰과 독립적으로 끝낸다.
+        Notify(ResultUpdated, handler => handler(current));
+        if (changed) Notify(StatusChanged, handler => handler(previous, current));
 
         if (previous == null)
-            await LogAsync("INFO", $"디스크 자동 감시 시작 · {Interval.TotalSeconds}초 · {recordingPath}", token);
+            await LogAsync("INFO", $"디스크 자동 감시 시작 · {Interval.TotalSeconds}초 · {recordingPath}");
         if (!changed && !toggled && previous?.ErrorMessage == current.ErrorMessage)
             return;
 
@@ -200,15 +199,24 @@ internal sealed class StorageMonitoringService(
         if (toggled) reason += _enabled == true ? " · 공간 정책 활성화" : " · 공간 정책 비활성화";
         await LogAsync(level, $"디스크 {reason} {previous?.Status.ToString() ?? "시작"} → {current.Status} · " +
             $"여유 {Capacity(current.FreeBytes)} · 최소 {Capacity(current.MinimumFreeBytes)} · " +
-            $"{current.CheckedAt:yyyy-MM-dd HH:mm:ss} {current.ErrorMessage}", token);
+            $"{current.CheckedAt:yyyy-MM-dd HH:mm:ss} {current.ErrorMessage}");
     }
 
-    private async Task LogAsync(string level, string message, CancellationToken token)
+    private static void Notify<T>(T? handlers, Action<T> notify) where T : Delegate
+    {
+        if (handlers == null) return;
+        foreach (T handler in handlers.GetInvocationList())
+        {
+            try { notify(handler); }
+            catch (Exception ex) { Trace.TraceError(DatabaseService.FailureReason(ex)); }
+        }
+    }
+
+    private async Task LogAsync(string level, string message)
     {
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             await writeLog(level, message, timeout.Token);
         }
         catch (Exception ex) { Trace.TraceError($"디스크 감시 로그 저장 실패 {DatabaseService.FailureReason(ex)}"); }

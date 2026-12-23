@@ -177,6 +177,9 @@ namespace VideoMonitor.Services
                 RedirectStandardError = true
             };
 
+            // 상속된 보고서 옵션이 입력 주소를 파일로 내보내지 않도록 자식 환경만 조정한다.
+            startInfo.Environment.Remove("FFREPORT");
+
             // FFmpeg 명령어 구성
             startInfo.ArgumentList.Add("-hide_banner");
             startInfo.ArgumentList.Add("-loglevel");
@@ -320,6 +323,7 @@ namespace VideoMonitor.Services
                         "stream=duration,nb_read_packets", "-of", "csv=p=0", path }
                 }
             };
+            probe.StartInfo.Environment.Remove("FFREPORT");
             if (!probe.Start()) return false;
             var output = probe.StandardOutput.ReadToEndAsync();
             bool errors = false;
