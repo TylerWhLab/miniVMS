@@ -31,3 +31,22 @@ public sealed record CameraHealthResult(
         _ => "연결 중지"
     };
 }
+
+// 주소가 깨졌거나 공백·줄바꿈이 섞이면 userinfo의 끝을 안전하게 판별할 수 없다.
+internal static class DiagnosticText
+{
+    internal static string Redact(string text)
+    {
+        string probe = text;
+        for (int i = 0; i < 3 && probe.Contains('%'); i++)
+        {
+            string decoded = Uri.UnescapeDataString(probe);
+            if (decoded == probe) break;
+            probe = decoded;
+        }
+        return System.Text.RegularExpressions.Regex.IsMatch(probe,
+            @"rtsps?\s*[:/\\%]|@|\b(?:password|pwd|token|access_token)\s*=",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant) ? "[가림]" : text;
+    }
+}

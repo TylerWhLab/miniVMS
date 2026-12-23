@@ -16,6 +16,8 @@ internal sealed class SystemDiagnosticsService(
     private readonly object _sync = new();
     private readonly Queue<SystemDiagnosticsSnapshot> _history = new();
     private CancellationTokenSource? _source;
+    private readonly List<Task> _exports = [];
+    private Task? _shutdown, _cancel;
     private Task _worker = Task.CompletedTask;
     private SystemDiagnosticsSnapshot? _current;
     internal event Action<SystemDiagnosticsSnapshot>? Updated;
@@ -26,7 +28,8 @@ internal sealed class SystemDiagnosticsService(
     {
         lock (_sync)
         {
-            if (!_worker.IsCompleted) return;
+            if (_shutdown != null || !_worker.IsCompleted) return;
+            _cancel = null;
             var source = _source = new();
             _worker = Task.Run(() => RunAsync(source));
         }
@@ -35,7 +38,24 @@ internal sealed class SystemDiagnosticsService(
     internal Task StopAsync()
     {
         lock (_sync)
-            return _source == null ? _worker : Task.WhenAll(_worker, _source.CancelAsync());
+        {
+            _cancel ??= _source?.CancelAsync();
+            return _worker;
+        }
+    }
+
+    // 수집 중지만 한 경우에는 이전처럼 이력을 내보낼 수 있다.
+    internal Task ShutdownAsync()
+    {
+        lock (_sync)
+            return _shutdown ??= Task.WhenAll(StopAsync(), DrainExportsAsync(_exports.ToArray()));
+    }
+
+    private static async Task DrainExportsAsync(Task[] exports)
+    {
+        // 각 호출자에게 쓰기 실패가 전달된다. 이미 닫힌 파일 오류는 앱 종료를 막지 않는다.
+        try { await Task.WhenAll(exports).ConfigureAwait(false); }
+        catch (Exception ex) { Trace.TraceWarning($"진단 CSV 저장 실패 · {ex.GetType().Name}"); }
     }
 
     internal static double? Cpu(TimeSpan? previous, TimeSpan? current, TimeSpan elapsed, int cores)
@@ -115,13 +135,25 @@ internal sealed class SystemDiagnosticsService(
         finally
         {
             lock (_sync) _source = null;
-            source.Dispose();
+            try { if (_cancel != null) await _cancel; }
+            finally { source.Dispose(); }
         }
     }
 
     internal Task ExportAsync(string path)
     {
-        var samples = History;
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_shutdown != null, this);
+            _exports.RemoveAll(t => t.IsCompleted);
+            var export = WriteCsvAsync(path, History);
+            _exports.Add(export);
+            return export;
+        }
+    }
+
+    private static Task WriteCsvAsync(string path, SystemDiagnosticsSnapshot[] samples)
+    {
         return Task.Run(async () =>
         {
             if (!Path.GetExtension(path).Equals(".csv", StringComparison.OrdinalIgnoreCase))
@@ -142,7 +174,7 @@ internal sealed class SystemDiagnosticsService(
                     r.Reconnect, r.Storage, r.Retention, s.Database, s.LastDatabaseCheck?.ToString("O")];
                 // 고정 상태 코드와 수치만 내보낸다. 경로, 주소, 로그 원문은 포함하지 않는다.
                 await writer.WriteLineAsync(string.Join(",", row.Select(value => value == null ? "UNKNOWN" :
-                    Convert.ToString(value, CultureInfo.InvariantCulture))));
+                    DatabaseService.SafeLog(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "UNKNOWN"))));
             }
         });
     }

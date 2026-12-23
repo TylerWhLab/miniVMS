@@ -87,7 +87,7 @@ namespace VideoMonitor
         private StorageWindow? _storageWindow;
         private RecordingWindow? _recordingWindow;
         private readonly StorageMonitoringService _monitor;
-        private bool _stoppingMonitor;
+        private bool _cameraLogsClosed;
         private RecordingDeletionService? _deletion;
         private AutomaticRetentionService? _automatic;
         private Task _initialization = Task.CompletedTask;
@@ -135,6 +135,7 @@ namespace VideoMonitor
 
         private void Diagnostics_Click(object sender, RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (_diagnosticsWindow != null) { _diagnosticsWindow.Activate(); return; }
             _diagnosticsWindow = new DiagnosticsWindow(_diagnostics) { Owner = this };
             _diagnosticsWindow.Closed += (_, _) => _diagnosticsWindow = null;
@@ -146,7 +147,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
-            if (!_initialization.IsCompleted || _stoppingMonitor) return;
+            if (!_initialization.IsCompleted || _isClosing) return;
             if (_storageWindow != null) // _storageWindow -> 화면 중복 생성 방지
             {
                 if (_storageWindow.WindowState ==
@@ -162,14 +163,14 @@ namespace VideoMonitor
 
             try
             {
-                _storageWindow = new StorageWindow(_recordingStoragePath, _databaseService, _monitor, _automatic, _deletion)
+                _storageWindow = new StorageWindow(_recordingStoragePath, _databaseService, _monitor, _automatic, _deletion, _windowWork)
                 {
                     Owner = this
                 };
             }
             catch (Exception ex) when (RecordingIntegrityService.IsFileError(ex))
             {
-                AddLog("ERROR", $"녹화 저장 경로 확인 실패 {ex.Message}");
+                AddLog("ERROR", $"녹화 저장 경로 확인 실패 {DatabaseService.FailureReason(ex)}");
                 return;
             }
 
@@ -244,6 +245,7 @@ namespace VideoMonitor
             object sender,
             System.Windows.Input.KeyEventArgs e)
         {
+            if (_isClosing) return;
             if (e.Key == System.Windows.Input.Key.Escape
                 && _isFullScreen)
             {
@@ -425,7 +427,7 @@ namespace VideoMonitor
         {
             if (_libVlc == null) throw new InvalidOperationException("VLC 엔진 초기화 필요");
             _streamSessions.Add(cameraId, new CameraStreamSession(cameraId, videoView, _libVlc, _watchdog,
-                _reconnect, camera => !_stoppingMonitor && CameraGroups.Any(g => g.Cameras.Contains(camera))));
+                _reconnect, camera => !_isClosing && CameraGroups.Any(g => g.Cameras.Contains(camera))));
             _tiles.Add(cameraId, (title, status));
         }
 
@@ -487,7 +489,7 @@ namespace VideoMonitor
         private Task ReconnectAsync(string id, long expected, CancellationToken token) =>
             Dispatcher.InvokeAsync(() =>
             {
-                if (_isClosing || _stoppingMonitor || token.IsCancellationRequested) return Task.CompletedTask;
+                if (_isClosing || token.IsCancellationRequested) return Task.CompletedTask;
                 if (_listChanged) SyncCameras();
                 return _streamSessions.TryGetValue(id, out var session)
                     ? session.ReconnectAsync(expected, token) : Task.CompletedTask;
@@ -495,13 +497,14 @@ namespace VideoMonitor
 
         private void ReconnectSettings_Click(object sender, RoutedEventArgs e)
         {
-            if (_stoppingMonitor || !_initialization.IsCompleted || _databaseService == null)
+            if (_isClosing) return;
+            if (!_initialization.IsCompleted || _databaseService == null)
             {
                 MessageBox.Show(this, "설정 저장 위치를 확인하려면 DB 초기화가 필요합니다.");
                 return;
             }
             var window = new CameraReconnectWindow(_databaseService, _reconnectPolicy) { Owner = this };
-            if (window.ShowDialog() != true) return;
+            if (ShowSettingsDialog(window) != true || _isClosing) return;
             _reconnectPolicy = window.Policy;
             _reconnect.ApplyPolicy(_reconnectPolicy);
             QueueCameraRefresh();
@@ -509,9 +512,10 @@ namespace VideoMonitor
 
         private void OnCameraLog(string level, string message)
         {
-            var write = WriteCameraLogAsync(level, message);
             lock (_cameraLogWrites)
             {
+                if (_cameraLogsClosed) return;
+                var write = WriteCameraLogAsync(level, message);
                 _cameraLogWrites.RemoveAll(task => task.IsCompleted);
                 _cameraLogWrites.Add(write);
             }
@@ -531,7 +535,7 @@ namespace VideoMonitor
             Dispatcher.InvokeAsync(() =>
             {
                 Interlocked.Exchange(ref _refreshQueued, 0);
-                if (_isClosing || _stoppingMonitor) return;
+                if (_isClosing) return;
                 if (_listChanged) SyncCameras();
                 // Dispatcher 대기 중 교체된 세션의 결과를 화면에 다시 쓰지 않는다.
                 var results = _watchdog.GetAll().ToDictionary(x => x.CameraId, StringComparer.OrdinalIgnoreCase);
@@ -609,6 +613,7 @@ namespace VideoMonitor
         // 실제 스트림을 재생하는 메서드(RTSP 영상 재생 기능)
         private async Task PlayCameraStreamAsync(Camera camera)
         {
+            if (_isClosing) return;
             if (!_streamSessions.TryGetValue(
                 camera.CameraId,
                 out CameraStreamSession? session))
@@ -641,13 +646,13 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
-            if (_initialized) return;
+            if (_initialized || _isClosing) return;
             _initialized = true;
             _initialization = InitializeMainAsync();
             try { await _initialization; }
             finally
             {
-                if (!_isClosing && !_stoppingMonitor)
+                if (!_isClosing)
                 {
                     _reconnect.Start(_reconnectPolicy);
                     _monitor.Start();
@@ -670,10 +675,10 @@ namespace VideoMonitor
 
                 AddLog(
                     "ERROR",
-                    $"VLC 초기화 실패: {ex.Message}");
+                    $"VLC 초기화 실패: {DatabaseService.FailureReason(ex)}");
 
                 MessageBox.Show(
-                    $"VLC 초기화 실패\n{ex.Message}");
+                    $"VLC 초기화 실패\n{DatabaseService.FailureReason(ex)}");
 
                 return;
             }
@@ -698,20 +703,24 @@ namespace VideoMonitor
 
                 // DB 테이블 초기화
                 await _databaseService.InitializeAsync();
+                if (_isClosing) return;
                 try { _reconnectPolicy = await _databaseService.LoadReconnectPolicyAsync(); }
                 catch (Exception)
                 {
                     _reconnectPolicy = new() { Enabled = false };
                     AddLog("ERROR", "재접속 설정 읽기 실패 · 자동 재접속을 끕니다. 설정을 다시 저장하세요.");
                 }
+                if (_isClosing) return;
                 var storage = new StorageManagementService(_recordingStoragePath);
                 _deletion = new RecordingDeletionService(_databaseService, storage);
                 await _deletion.RecoverAsync();
+                if (_isClosing) return;
 
                 // 카메라 목록 조회
                 var groups =
                     await _databaseService.LoadCameraGroupsAsync();
 
+                if (_isClosing) return;
                 CameraGroups.Clear();
 
                 foreach (var group in groups)
@@ -723,6 +732,7 @@ namespace VideoMonitor
                 var logs =
                     await _databaseService.LoadRecentEventLogsAsync();
 
+                if (_isClosing) return;
                 EventLogs.Clear();
 
                 foreach (var log in logs)
@@ -744,6 +754,7 @@ namespace VideoMonitor
             }
             catch (Exception ex)
             {
+                if (_isClosing) return;
                 ConnectionStateText.Text = "DB ERROR";
 
                 Debug.WriteLine(ex.GetType().Name);
@@ -756,7 +767,7 @@ namespace VideoMonitor
             }
 
             // 녹화
-            InitializeRecordingManager();
+            if (!_isClosing) InitializeRecordingManager();
         }
 
 
@@ -772,11 +783,12 @@ namespace VideoMonitor
             var journal = new RecordingJournal(_recordingStoragePath, _databaseService.RecordingScope);
             string probe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(ffmpegPath))!, "ffprobe.exe");
             bool databaseOffline = false;
-            _diagnostics.Updated += sample =>
+            _registrationUpdate = sample =>
             {
                 if (databaseOffline && sample.Database == "ONLINE") journal.RequestRecovery();
                 databaseOffline = sample.Database == "ERROR";
             };
+            _diagnostics.Updated += _registrationUpdate;
             _registrationWorker = Task.Run(() => journal.RunAsync(_databaseService, probe,
                 RecordingManager_LogGenerated, _registrationStop.Token));
             _recordingManager = new RecordingManager(
@@ -811,6 +823,7 @@ namespace VideoMonitor
 
             _ = Dispatcher.InvokeAsync(() =>
             {
+                if (_isClosing) return;
                 TextBlock? statusText = cameraId switch
                 {
                     "CAM-01" => Cam01RecordingStatusText,
@@ -842,6 +855,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (SelectedCamera == null)
             {
                 AddLog("WARNING", "녹화할 카메라를 선택하세요.");
@@ -863,8 +877,9 @@ namespace VideoMonitor
             {
                 AddLog(
                     "ERROR",
-                    $"{camera.CameraId} 녹화 시작 실패: {ex.Message}");
+                    $"{camera.CameraId} 녹화 시작 실패: {DatabaseService.FailureReason(ex)}");
 
+                if (_isClosing) return;
                 MessageBox.Show(
                     $"녹화 시작 실패\n{DatabaseService.FailureReason(ex)}");
             }
@@ -877,6 +892,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (SelectedCamera == null)
             {
                 AddLog("WARNING", "녹화를 정지할 카메라를 선택하세요.");
@@ -905,6 +921,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (_recordingManager == null)
             {
                 AddLog("ERROR", "녹화 관리자가 초기화되지 않았습니다.");
@@ -930,6 +947,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (_recordingManager == null)
                 return;
 
@@ -941,13 +959,17 @@ namespace VideoMonitor
             string level,
             string message)
         {
-            if (_isClosing || Dispatcher.HasShutdownStarted)
-                return;
-
-            _ = Dispatcher.InvokeAsync(() =>
+            if (_isClosing)
             {
-                AddLog(level, message);
-            });
+                OnCameraLog(level, message);
+                return;
+            }
+            if (!Dispatcher.HasShutdownStarted)
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (_isClosing) OnCameraLog(level, message);
+                    else AddLog(level, message);
+                });
         }
 
 
@@ -962,9 +984,8 @@ namespace VideoMonitor
             }
 
             recording.RecordingId = await _databaseService.InsertRecordingAsync(recording);
-            await Dispatcher.InvokeAsync(() =>
-                AddLog(recording.Status == "COMPLETED" ? "INFO" : "ERROR",
-                    $"녹화 DB 등록 {recording.Status} · {Path.GetFileName(recording.FilePath)} (ID: {recording.RecordingId})"));
+            RecordingManager_LogGenerated(recording.Status == "COMPLETED" ? "INFO" : "ERROR",
+                $"녹화 DB 등록 {recording.Status} · {Path.GetFileName(recording.FilePath)} (ID: {recording.RecordingId})");
         }
 
         // RecordingService에서 발생한 로그 수신
@@ -1020,98 +1041,91 @@ namespace VideoMonitor
 
         private async Task WriteMonitoringLogAsync(string level, string message, System.Threading.CancellationToken token)
         {
-            if (!Dispatcher.HasShutdownStarted)
-                await Dispatcher.InvokeAsync(() => DisplayLog(level, message), DispatcherPriority.Normal, token);
+            if (!_isClosing && !Dispatcher.HasShutdownStarted)
+                await Dispatcher.InvokeAsync(() => { if (!_isClosing) DisplayLog(level, message); },
+                    DispatcherPriority.Normal, token);
             if (_databaseService != null)
                 await _databaseService.SaveEventLogAsync(level, message, token);
         }
 
-        private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
-        {
-            if (_storageWindow?.IsDeleting == true || _stoppingMonitor)
-            {
-                e.Cancel = true;
-                return;
-            }
-            if (_isClosing) return;
+        internal bool IsShuttingDown => _isClosing;
+        private Window? _settingsDialog;
 
-            // Closed 이후에는 WPF 디스패처가 종료될 수 있어 종료 로그와 감시 해제를 먼저 기다린다.
-            e.Cancel = true;
-            _stoppingMonitor = true;
-            var diagnostics = _diagnostics.StopAsync();
-            IsEnabled = false;
-            _storageWindow?.PrepareForShutdown();
-            CameraGroups.CollectionChanged -= CameraListChanged;
-            UnsubscribeCameraList();
-            _watchdog.ResultUpdated -= OnCameraResult;
-            foreach (var session in _streamSessions.Values) session.BeginShutdown();
-            _reconnect.StateChanged -= OnReconnectChanged;
-            var reconnecting = _reconnect.StopAsync();
-            var stopping = _automatic?.StopAsync();
-            var playback = _recordingWindow?.ShutdownAsync() ?? Task.CompletedTask;
-            await Task.Yield();
-            await playback;
-            await diagnostics;
-            await _initialization;
-            _registrationStop.Cancel();
-            // 네이티브 플레이어 종료가 지연되어도 녹화 프로세스에는 종료를 요청한다.
-            var recording = _recordingManager?.DisposeAsync().AsTask();
-            await reconnecting;
-            _reconnect.LogGenerated -= OnCameraLog;
-            await _watchdog.StopAsync();
-            _watchdog.LogGenerated -= OnCameraLog;
-            await Task.WhenAll(_cameraLogWrites);
-            _cameraLogWrites.Clear();
-            if (stopping != null) await stopping;
-            await Task.Run(_monitor.StopAsync);
-            if (recording != null) await recording;
-            await _registrationWorker;
-            _registrationStop.Dispose();
-            await Dispatcher.Yield(DispatcherPriority.Background);
-            // 마지막 FFmpeg 세그먼트의 DB 기록도 디스패처가 살아 있을 때 완료한다.
-            await ReleaseResourcesAsync();
-            _stoppingMonitor = false;
-            Close();
+        private bool? ShowSettingsDialog(Window dialog)
+        {
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _settingsDialog = dialog;
+            _ = _windowWork.Run(() => closed.Task);
+            try { return dialog.ShowDialog(); }
+            finally
+            {
+                _settingsDialog = null;
+                closed.TrySetResult();
+            }
         }
 
-        // 프로그램 종료 시 DB 리소스 정리
-        /*
-         * 영상 재생 프로그램에서는 메모리와 네이티브 리소스 관리가 중요
-         * VLC는 C/C++로 구현된 네이티브 라이브러리를 사용하기 때문에 Dispose()를 호출해야 함
-         */
-        /*
-            1. 개별 MediaPlayer 정리
-            2. VideoView 정리
-            3. 공유 LibVLC 엔진 정리
+        private bool _closeReady;
+        private readonly WindowWork _windowWork = new();
+        private Action<SystemDiagnosticsSnapshot>? _registrationUpdate;
 
-            네 개의 플레이어가 사용하는 공통 엔진을 먼저 해제하면 문제 생김
-         */
-        private async Task ReleaseResourcesAsync()
+        private async void MainWindow_Closing(object? sender, CancelEventArgs e)
         {
+            if (_closeReady) return;
+            e.Cancel = true;
+            if (_isClosing) return;
             _isClosing = true;
+            IsEnabled = false;
+            Title = "VideoMonitor · 안전하게 종료하는 중";
+            try
+            {
+                var shutdown = ShutdownAsync();
+                await Task.Yield(); // 첫 Closing이 반환된 후에만 Close를 다시 호출한다.
+                if (await Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(10))) != shutdown)
+                    Title = "종료 대기 중 · 녹화 파일과 사용 중인 자원을 보호하고 있습니다";
+                if (await shutdown)
+                {
+                    _closeReady = true;
+                    Close();
+                    return;
+                }
+            }
+            catch (Exception ex) { Trace.TraceError($"종료 오류 · {ex.GetType().Name}"); }
+            Title = "종료 실패 · 미확인 자원 유지 · 녹화 및 DB 상태 확인 필요";
+        }
+
+        private async Task<bool> ShutdownAsync()
+        {
+            // 독립 작업에 먼저 중지를 전달한다. 초기화 도중에는 새 관리자를 만들지 않는다.
+            var recording = ShutdownSteps.RunAsync("녹화", () =>
+                _recordingManager?.DisposeAsync().AsTask() ?? Task.CompletedTask);
+            var playback = ShutdownSteps.RunAsync("재생", () =>
+                _recordingWindow?.ShutdownAsync() ?? Task.CompletedTask);
+            var deletion = ShutdownSteps.RunAsync("삭제 배치", () => _deletion?.StopAsync() ?? Task.CompletedTask);
+            var automatic = ShutdownSteps.RunAsync("자동 보존", () => _automatic?.StopAsync() ?? Task.CompletedTask);
+            var diagnostics = ShutdownSteps.RunAsync("진단·CSV", _diagnostics.ShutdownAsync);
+            var monitor = ShutdownSteps.RunAsync("저장소 감시", _monitor.StopAsync);
+            var journal = ShutdownSteps.RunAsync("등록 재처리", () =>
+                Task.WhenAll(_registrationStop.CancelAsync(), _registrationWorker));
+
+            bool windows = ShutdownSteps.Run("저장소 창", () => _storageWindow?.PrepareForShutdown());
+            windows &= ShutdownSteps.Run("진단 창", () => _diagnosticsWindow?.PrepareForShutdown());
+            windows &= ShutdownSteps.Run("설정 창", () => _settingsDialog?.Close());
+            var pending = ShutdownSteps.RunAsync("창 작업", _windowWork.StopAsync);
+            CameraGroups.CollectionChanged -= CameraListChanged;
+            UnsubscribeCameraList();
             _monitor.ResultUpdated -= OnDiskUpdated;
             if (_automatic != null) _automatic.StatusChanged -= OnAutomaticChanged;
+            if (_registrationUpdate != null) _diagnostics.Updated -= _registrationUpdate;
+            _watchdog.ResultUpdated -= OnCameraResult;
+            _reconnect.StateChanged -= OnReconnectChanged;
+            foreach (var session in _streamSessions.Values) session.BeginShutdown();
+            var live = ShutdownSteps.RunAsync("관제", StopLiveAsync);
 
-            // 1. 모든 영상 세션 종료
-            foreach (var session in _streamSessions.Values)
-            {
-                await session.DisposeAsync();
-            }
-
-            _streamSessions.Clear();
-
-            // 2. VideoView 리소스 정리
-            Cam01VideoView.Dispose();
-            Cam02VideoView.Dispose();
-            Cam03VideoView.Dispose();
-            Cam04VideoView.Dispose();
-
-            // 3. 공유 VLC 엔진 정리
-            if (_libVlc != null) await Task.Run(_libVlc.Dispose);
-            _libVlc = null;
-
-            // 4. 녹화 작업 종료 후 구독 해제
-            if (_recordingManager != null)
+            bool initialized = await ShutdownSteps.RunAsync("초기화", () => _initialization);
+            bool registered = await journal;
+            if (registered) _registrationStop.Dispose();
+            bool recorded = await recording;
+            if (recorded && _recordingManager != null)
             {
                 _recordingManager.SegmentCompleted -= SaveRecordingSegmentAsync;
                 _recordingManager.LogGenerated -= RecordingManager_LogGenerated;
@@ -1119,13 +1133,50 @@ namespace VideoMonitor
                 _recordingManager = null;
             }
 
-            // 5. 마지막 세그먼트의 이벤트 로그까지 기다린 뒤 PostgreSQL 정리
-            await Task.WhenAll(_logWrites);
-            if (_databaseService != null)
+            bool played = await playback;
+            bool stoppedLive = await live;
+            var completed = await Task.WhenAll(diagnostics, pending, deletion, automatic, monitor);
+            bool databaseSafe = initialized && registered && recorded && played && windows && completed.All(ok => ok);
+            // 카메라 로그는 통지 큐의 마지막 구독자까지 반환된 후에만 확정된다.
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            Task[] cameraLogs;
+            lock (_cameraLogWrites)
             {
-                await _databaseService.DisposeAsync();
-                _databaseService = null;
+                _cameraLogsClosed = true;
+                cameraLogs = _cameraLogWrites.ToArray();
             }
+            databaseSafe &= await ShutdownSteps.RunAsync("이벤트 로그", () =>
+                Task.WhenAll(cameraLogs.Concat(_logWrites)));
+
+            bool engineSafe = played && stoppedLive;
+            if (engineSafe && _libVlc != null)
+            {
+                engineSafe = await ShutdownSteps.RunAsync("LibVLC", () => Task.Run(_libVlc.Dispose));
+                if (engineSafe) _libVlc = null;
+            }
+            if (databaseSafe && _databaseService != null)
+            {
+                databaseSafe = await ShutdownSteps.RunAsync("DB 풀", () => _databaseService.DisposeAsync().AsTask());
+                if (databaseSafe) _databaseService = null;
+            }
+            return engineSafe && databaseSafe;
+        }
+
+        private async Task StopLiveAsync()
+        {
+            var reconnect = ShutdownSteps.RunAsync("재접속", _reconnect.StopAsync);
+            var watchdog = ShutdownSteps.RunAsync("카메라 감시", _watchdog.StopAsync);
+            bool stopped = (await Task.WhenAll(reconnect, watchdog)).All(ok => ok);
+            _reconnect.LogGenerated -= OnCameraLog;
+            _watchdog.LogGenerated -= OnCameraLog;
+            if (!stopped) throw new InvalidOperationException("관제 작업 종료 미확인");
+
+            // 같은 타일에서만 작업 꼬리와 세마포어를 공유한다.
+            var releases = _streamSessions.Values.Select(session => ShutdownSteps.RunAsync(
+                "관제 플레이어", () => session.DisposeAsync().AsTask())).ToArray();
+            if ((await Task.WhenAll(releases)).Contains(false))
+                throw new InvalidOperationException("관제 플레이어 종료 미확인");
+            _streamSessions.Clear();
         }
 
 
@@ -1134,6 +1185,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (_databaseService == null)
             {
                 MessageBox.Show("데이터베이스에 연결되지 않았습니다.");
@@ -1152,7 +1204,7 @@ namespace VideoMonitor
                 AddLog("INFO", message);
             };
 
-            window.ShowDialog();
+            ShowSettingsDialog(window);
 
             // 삭제된 카메라 선택 상태 초기화
             if (SelectedCamera != null &&
@@ -1171,6 +1223,7 @@ namespace VideoMonitor
             object sender,
             RoutedPropertyChangedEventArgs<object> e)
         {
+            if (_isClosing) return;
             if (e.NewValue is Camera camera)
             {
                 SelectedCamera = camera;
@@ -1212,7 +1265,7 @@ namespace VideoMonitor
                 return;
             }
 
-            if (_stoppingMonitor || _isClosing) return;
+            if (_isClosing) return;
             await PlayCameraStreamAsync(SelectedCamera); // 실제 RTSP 영상을 재생
         }
 
@@ -1222,6 +1275,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (_isClosing) return;
             if (SelectedCamera == null)
             {
                 AddLog("WARNING", "카메라를 먼저 선택하세요.");
@@ -1248,6 +1302,7 @@ namespace VideoMonitor
             string level,
             string message)
         {
+            if (_isClosing) return;
             message = DatabaseService.SafeLog(message);
             DisplayLog(level, message);
             _logWrites.RemoveAll(t => t.IsCompleted);
@@ -1296,7 +1351,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
-            if (_stoppingMonitor || _isClosing) return;
+            if (_isClosing) return;
             if (_recordingWindow != null)
             {
                 if (!_recordingWindow.IsEnabled) return; // 비동기 종료 중

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="카메라 관리"
         Width="1000"
-        Height="650"
+        Height="750"
         WindowStartupLocation="CenterOwner"
         Background="#0B1220"
         Foreground="#E5E7EB"
@@ -109,6 +109,7 @@
                     CornerRadius="6"
                     Padding="16">
 
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel>
 
                     <TextBlock Text="카메라 정보"
@@ -138,10 +139,20 @@
                              Margin="0,5,0,12"
                              Padding="7"/>
 
-                    <TextBlock Text="RTSP URL"/>
-                    <TextBox x:Name="RtspUrlBox"
-                             Margin="0,5,0,18"
-                             Padding="7"/>
+                    <TextBlock Text="RTSP 주소" />
+                    <TextBlock x:Name="AddressStatus" TextWrapping="Wrap" Foreground="#93C5FD"
+                               Text="등록 시 전체 주소 입력" Margin="0,4,0,6"/>
+                    <ComboBox x:Name="AddressMode" SelectedIndex="1" Padding="5"
+                              SelectionChanged="AddressMode_SelectionChanged">
+                        <ComboBoxItem Content="기존 주소 및 인증 유지"/>
+                        <ComboBoxItem Content="새 주소 입력 또는 교체"/>
+                        <ComboBoxItem Content="기존 주소에서 인증 삭제"/>
+                        <ComboBoxItem Content="기존 평문을 Windows 사용자 보호로 전환"/>
+                    </ComboBox>
+                    <PasswordBox x:Name="RtspUrlBox" Padding="7" Margin="0,5,0,4"
+                                 ToolTip="인증 포함 전체 RTSP 주소를 입력하세요. 특수문자는 URL 인코딩하세요."/>
+                    <TextBlock TextWrapping="Wrap" Foreground="#CBD5E1" Margin="0,0,0,12"
+                               Text="인증 주소는 이 Windows 계정으로 보호됩니다. 다른 계정이나 PC에서는 재입력이 필요할 수 있습니다."/>
 
                     <Button Content="카메라 등록"
                             Click="AddButton_Click"
@@ -160,6 +171,7 @@
                             Margin="0,3,0,8"/>
 
                 </StackPanel>
+                </ScrollViewer>
 
             </Border>
 

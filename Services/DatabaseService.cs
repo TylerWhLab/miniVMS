@@ -59,9 +59,7 @@ namespace VideoMonitor.Services
             return await command.ExecuteScalarAsync(token).ConfigureAwait(false) is 1;
         }
 
-        internal static string SafeLog(string message) =>
-            System.Text.RegularExpressions.Regex.Replace(message,
-                @"(?i)rtsps?://\S+|\b(?:password|pwd|token|access_token)\s*=[^\r\n]*", "[가림]");
+        internal static string SafeLog(string message) => DiagnosticText.Redact(message);
 
         internal static string FailureReason(Exception ex) => ex switch
         {
@@ -309,8 +307,11 @@ namespace VideoMonitor.Services
         }
 
         // 카메라 등록
-        public async Task SaveCameraAsync(Camera camera)
+        public Task SaveCameraAsync(Camera camera) => SaveCameraAsync(camera, allowUpdate: true);
+
+        internal async Task SaveCameraAsync(Camera camera, bool allowUpdate)
         {
+            string stored = StoredAddress(camera);
             await EnsureCameraGroupAsync(camera.Building);
 
             const string sql = """
@@ -339,6 +340,8 @@ namespace VideoMonitor.Services
                     ip_address = EXCLUDED.ip_address,
                     rtsp_url = EXCLUDED.rtsp_url,
                     updated_at = NOW()
+                WHERE $6
+                RETURNING updated_at
                 """;
 
             await using var command = _dataSource.CreateCommand(sql);
@@ -347,16 +350,30 @@ namespace VideoMonitor.Services
             command.Parameters.AddWithValue(camera.Name);
             command.Parameters.AddWithValue(camera.Building);
             command.Parameters.AddWithValue(camera.IpAddress);
-            command.Parameters.AddWithValue(camera.RtspUrl);
+            command.Parameters.AddWithValue(stored);
+            command.Parameters.AddWithValue(allowUpdate);
 
-            await command.ExecuteNonQueryAsync();
+            camera.AddressVersion = await command.ExecuteScalarAsync() as DateTime?
+                ?? throw new InvalidOperationException("카메라가 이미 등록되어 있습니다.");
+            camera.LegacyCredentials = false;
         }
 
         // 카메라 수정
-        public async Task UpdateCameraAsync(
-            string originalCameraId,
-            Camera camera)
+        private static string StoredAddress(Camera camera)
         {
+            if (camera.AddressLocked || !RecordingService.ValidAddress(camera.RtspUrl))
+                throw new InvalidOperationException("RTSP 주소를 다시 입력하세요.");
+            return RtspAddress.Store(camera.RtspUrl);
+        }
+
+        public Task UpdateCameraAsync(string originalCameraId, Camera camera) =>
+            UpdateCameraAsync(originalCameraId, camera, camera.AddressVersion, false);
+
+        internal async Task UpdateCameraAsync(string originalCameraId, Camera camera,
+            DateTime? expectedVersion, bool keepAddress)
+        {
+            // 유지 시 기존 평문이나 다른 PC의 보호 데이터를 다시 쓰지 않는다.
+            string stored = keepAddress ? "" : StoredAddress(camera);
             await EnsureCameraGroupAsync(camera.Building);
 
             const string sql = """
@@ -367,9 +384,10 @@ namespace VideoMonitor.Services
                     group_id =
                         (SELECT id FROM camera_groups WHERE name = $3),
                     ip_address = $4,
-                    rtsp_url = $5,
+                    rtsp_url = CASE WHEN $7 THEN rtsp_url ELSE $5 END,
                     updated_at = NOW()
-                WHERE camera_id = $6
+                WHERE camera_id = $6 AND ($8::timestamptz IS NULL OR updated_at = $8)
+                RETURNING updated_at
                 """;
 
             await using var command = _dataSource.CreateCommand(sql);
@@ -378,16 +396,14 @@ namespace VideoMonitor.Services
             command.Parameters.AddWithValue(camera.Name);
             command.Parameters.AddWithValue(camera.Building);
             command.Parameters.AddWithValue(camera.IpAddress);
-            command.Parameters.AddWithValue(camera.RtspUrl);
+            command.Parameters.AddWithValue(stored);
             command.Parameters.AddWithValue(originalCameraId);
+            command.Parameters.AddWithValue(keepAddress);
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)expectedVersion ?? DBNull.Value);
 
-            int affectedRows = await command.ExecuteNonQueryAsync();
-
-            if (affectedRows == 0)
-            {
-                throw new InvalidOperationException(
-                    "수정할 카메라를 데이터베이스에서 찾을 수 없습니다.");
-            }
+            camera.AddressVersion = await command.ExecuteScalarAsync() as DateTime?
+                ?? throw new InvalidOperationException("카메라가 변경되었습니다. 다시 조회하세요.");
+            if (!keepAddress) camera.LegacyCredentials = false;
         }
 
         // 카메라 삭제
@@ -439,7 +455,8 @@ namespace VideoMonitor.Services
                     c.name,
                     g.name,
                     c.ip_address,
-                    c.rtsp_url
+                    c.rtsp_url,
+                    c.updated_at
                 FROM cameras c
                 INNER JOIN camera_groups g
                     ON c.group_id = g.id
@@ -466,8 +483,9 @@ namespace VideoMonitor.Services
                         Name = reader.GetString(1),
                         Building = building,
                         IpAddress = reader.GetString(3),
-                        RtspUrl = reader.GetString(4)
+                        AddressVersion = reader.GetDateTime(5)
                     };
+                    RtspAddress.Load(camera, reader.GetString(4));
 
                     group.Cameras.Add(camera);
                 }
@@ -489,7 +507,7 @@ namespace VideoMonitor.Services
 
             await using var command = _dataSource.CreateCommand(sql);
 
-            command.Parameters.AddWithValue(level);
+            command.Parameters.AddWithValue(SafeLog(level));
             command.Parameters.AddWithValue(SafeLog(message));
 
             await command.ExecuteNonQueryAsync(token);
@@ -522,7 +540,7 @@ namespace VideoMonitor.Services
                         .ToLocalTime()
                         .ToString("yyyy-MM-dd HH:mm:ss"),
 
-                    Level = reader.GetString(1),
+                    Level = SafeLog(reader.GetString(1)),
 
                     Message = SafeLog(reader.GetString(2))
                 });

@@ -35,6 +35,7 @@ namespace VideoMonitor
         private readonly List<Task> _logs = [];
         private readonly ObservableCollection<Camera> _selection = [];
         private CancellationTokenSource? _search;
+        private Task? _cancelSearch;
         private Task _searchTask = Task.CompletedTask;
         private int _searchVersion;
         private bool _ready, _isDisposed, _singlePaused, _quad = true;
@@ -50,7 +51,7 @@ namespace VideoMonitor
         {
             if (_isDisposed) return;
             _searchVersion++;
-            _search?.Cancel();
+            _cancelSearch ??= _search?.CancelAsync();
             if (Multi)
             {
                 _multi.RemoveDeleted(ids);
@@ -209,6 +210,8 @@ namespace VideoMonitor
             finally
             {
                 _search = null;
+                if (_cancelSearch != null) await _cancelSearch;
+                _cancelSearch = null;
                 if (!_isDisposed) SearchButton.IsEnabled = true;
             }
         }
@@ -216,7 +219,7 @@ namespace VideoMonitor
         private void ResetResults()
         {
             _searchVersion++;
-            _search?.Cancel();
+            _cancelSearch ??= _search?.CancelAsync();
             StopPlayback();
             _multi.Clear();
             RecordingItems.Clear();
@@ -312,13 +315,17 @@ namespace VideoMonitor
             PlayRecording(index, (targetTime - _timelineRecordings[index].StartedAt).TotalSeconds);
         }
 
-        private void TimelineCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderTimeline();
+        private void TimelineCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (!_isDisposed) RenderTimeline();
+        }
 
         // 선택한 녹화 영상 재생
         private void PlaySelected_Click(
     object sender,
     RoutedEventArgs e)
         {
+            if (_isDisposed) return;
             if (Multi)
             {
                 if (!HasTracks()) return;
@@ -354,6 +361,7 @@ namespace VideoMonitor
     object sender,
     RoutedEventArgs e)
         {
+            if (_isDisposed) return;
             if (Multi) { MoveReference(true); return; }
             int nextIndex = _currentRecordingIndex + 1;
 
@@ -373,6 +381,7 @@ namespace VideoMonitor
     object sender,
     RoutedEventArgs e)
         {
+            if (_isDisposed) return;
             if (Multi) { MoveReference(false); return; }
             int previousIndex = _currentRecordingIndex - 1;
 
@@ -390,6 +399,7 @@ namespace VideoMonitor
         // 일시정지
         private void PausePlayback_Click(object sender, RoutedEventArgs e)
         {
+            if (_isDisposed) return;
             if (Multi) { _multi.Pause(); return; }
             if (_currentRecording == null) return;
             _singlePaused = true;
@@ -400,6 +410,7 @@ namespace VideoMonitor
 
         private void StopPlayback()
         {
+            if (_isDisposed) return;
             _positionTimer.Stop();
             if (_multi.Tracks.Length > 0) _multi.Stop();
             else _channels[0].Stop();
@@ -555,7 +566,18 @@ namespace VideoMonitor
         private async void RecordingWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
             e.Cancel = true;
-            if (_shutdown == null) await ShutdownAsync();
+            if (_shutdown != null) return;
+            try
+            {
+                var stop = ShutdownAsync();
+                if (await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(10))) != stop)
+                    Title = "재생 종료 대기 중 · 파일 보호 유지";
+                await stop;
+            }
+            catch (Exception ex)
+            {
+                Title = $"재생 종료 실패 · 자원 해제 보류 ({ex.GetType().Name})";
+            }
         }
 
         // 직접 닫기와 메인 창 종료가 겹쳐도 실제 Closed까지 같은 작업을 기다린다.
@@ -570,44 +592,40 @@ namespace VideoMonitor
             _multi.StatusChanged -= ShowStatus;
             _multi.ChannelChanged -= ShowChannel;
             _searchVersion++;
-            _search?.Cancel();
+            _cancelSearch ??= _search?.CancelAsync();
             var drain = _multi.ShutdownAsync();
             // 첫 Closing 처리가 끝난 뒤에만 Close를 다시 호출한다.
             await Task.Yield();
-            try
+            bool ok = await ShutdownSteps.RunAsync("재생 작업", () => Task.WhenAll(_searchTask, drain));
+            // Stop 실패로 보호 핸들이 남은 플레이어는 해제하지 않는다.
+            for (int i = 0; i < _views.Length; i++)
             {
-                await Task.WhenAll(_searchTask, drain);
+                if (i < _channels.Count && _channels[i].ProtectedPath != null)
+                {
+                    ok = false;
+                    continue;
+                }
+                var view = _views[i];
+                if (!ShutdownSteps.Run("재생 화면 분리", () => view.MediaPlayer = null))
+                {
+                    ok = false;
+                    continue;
+                }
+                ok &= ShutdownSteps.Run("재생 화면", view.Dispose);
+                if (i < _players.Count)
+                {
+                    var player = _players[i];
+                    ok &= await ShutdownSteps.RunAsync("재생 플레이어", () => Task.Run(player.Dispose));
+                }
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceWarning($"재생 작업 종료 실패 {ex.GetType().Name}");
-            }
-
-            foreach (var view in _views)
-            {
-                TryRelease(() => view.MediaPlayer = null);
-                TryRelease(view.Dispose);
-            }
-            await Task.Run(() =>
-            {
-                foreach (var player in _players) TryRelease(player.Dispose);
-            });
+            await Task.WhenAll(_logs);
+            if (!ok) throw new InvalidOperationException("재생 종료 확인 실패");
             _players.Clear();
             _channels.Clear();
-            await Task.WhenAll(_logs);
             // 실시간 관제와 공유하는 LibVLC와 DatabaseService는 MainWindow가 소유한다.
             Closing -= RecordingWindow_Closing;
             Close();
         }
 
-        // 한 채널의 해제 오류가 나머지 채널의 해제를 막지 않도록 한다.
-        private static void TryRelease(Action release)
-        {
-            try { release(); }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceWarning($"재생 리소스 해제 실패 {ex.GetType().Name}");
-            }
-        }
     }
 }

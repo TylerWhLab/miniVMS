@@ -28,6 +28,7 @@ internal sealed class AutomaticRetentionService(
     private readonly object _sync = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private CancellationTokenSource? _source;
+    private Task? _cancel;
     private Task _worker = Task.CompletedTask;
     internal bool IsRunning { get { lock (_sync) return !_worker.IsCompleted; } }
     private int _requested;
@@ -47,6 +48,7 @@ internal sealed class AutomaticRetentionService(
         {
             if (!_worker.IsCompleted) return;
             _source = new();
+            _cancel = null;
             _stopping = false;
             var token = _source.Token;
             _previous = null;
@@ -63,10 +65,10 @@ internal sealed class AutomaticRetentionService(
         {
             monitor.ResultUpdated -= DiskUpdated;
             _stopping = true;
-            if (_source == null) return _worker;
-            var cancel = _source.CancelAsync();
+            if (_source == null || _cancel != null) return _worker;
+            _cancel = _source.CancelAsync();
             Publish(_status with { State = STOPPING, Message = "서비스 종료 중" });
-            return Task.WhenAll(cancel, _worker);
+            return _worker;
         }
     }
 
@@ -137,11 +139,14 @@ internal sealed class AutomaticRetentionService(
         {
             Publish(_status with { State = STOPPING, Trigger = null, NextCheck = null, Message = "서비스 종료" });
             await LogAsync("INFO", "서비스 종료");
+            CancellationTokenSource? source;
             lock (_sync)
             {
-                _source?.Dispose();
+                source = _source;
                 _source = null;
             }
+            try { if (_cancel != null) await _cancel; }
+            finally { source?.Dispose(); }
         }
     }
 

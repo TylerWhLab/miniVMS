@@ -140,10 +140,13 @@ internal sealed class CameraReconnectService(CameraWatchdogService watchdog,
 
     private async Task DrainAsync(Task workers)
     {
-        await workers.ConfigureAwait(false);
-        Log("INFO", "자동 재접속 서비스 종료");
-        _notifications.Writer.TryComplete();
-        await _notifier.ConfigureAwait(false);
+        try { await workers.ConfigureAwait(false); }
+        finally
+        {
+            Log("INFO", "자동 재접속 서비스 종료");
+            _notifications.Writer.TryComplete();
+            await _notifier.ConfigureAwait(false);
+        }
     }
 
     private void OnNameUpdated(CameraHealthResult update)

@@ -21,7 +21,7 @@ internal sealed class CameraStreamSession : IAsyncDisposable
     private string? _address;
     private Task _tail = Task.CompletedTask;
     private long _revision;
-    private bool _disposed;
+    private bool _disposed, _stopping;
 
     internal CameraStreamSession(string cameraId, VideoView videoView, LibVLC libVlc,
         CameraWatchdogService watchdog, CameraReconnectService reconnect, Func<Camera, bool> registered)
@@ -38,7 +38,7 @@ internal sealed class CameraStreamSession : IAsyncDisposable
 
     internal Task StartAsync(Camera camera)
     {
-        if (_disposed || !StringComparer.OrdinalIgnoreCase.Equals(camera.CameraId, _cameraId))
+        if (_stopping || _disposed || !StringComparer.OrdinalIgnoreCase.Equals(camera.CameraId, _cameraId))
             return Task.CompletedTask;
         _reconnect.Cancel(_cameraId, "사용자 수동 연결");
         _camera = camera;
@@ -47,10 +47,10 @@ internal sealed class CameraStreamSession : IAsyncDisposable
     }
 
     internal Task ReconnectAsync(long expected, CancellationToken token) =>
-        _tail = ConnectAsync(_tail, _revision, expected, token);
+        _stopping ? Task.CompletedTask : (_tail = ConnectAsync(_tail, _revision, expected, token));
 
     private bool Current(long revision) =>
-        !_disposed && revision == _revision && _camera != null && _registered(_camera) &&
+        !_stopping && !_disposed && revision == _revision && _camera != null && _registered(_camera) &&
         StringComparer.OrdinalIgnoreCase.Equals(_camera.CameraId, _cameraId) && _camera.RtspUrl.Trim() == _address;
 
     private async Task ConnectAsync(Task previous, long revision, long expected, CancellationToken token)
@@ -110,7 +110,7 @@ internal sealed class CameraStreamSession : IAsyncDisposable
 
     internal void StopByUser()
     {
-        if (_disposed) return;
+        if (_stopping || _disposed) return;
         Interlocked.Increment(ref _revision);
         _watchdog.StopByUser(_cameraId);
         _reconnect.Cancel(_cameraId, "사용자 연결 중지");
@@ -119,7 +119,7 @@ internal sealed class CameraStreamSession : IAsyncDisposable
 
     internal void UpdateCamera(Camera? current)
     {
-        if (_camera == null || _disposed) return;
+        if (_camera == null || _stopping || _disposed) return;
         if (current == _camera && current.RtspUrl.Trim() == _address)
         {
             _watchdog.Rename(_cameraId, current.Name);
@@ -135,11 +135,16 @@ internal sealed class CameraStreamSession : IAsyncDisposable
         _tail = StopAfterAsync(_tail);
     }
 
-    internal void BeginShutdown() => Interlocked.Increment(ref _revision);
+    internal void BeginShutdown()
+    {
+        _stopping = true;
+        Interlocked.Increment(ref _revision);
+    }
 
     private async Task StopAfterAsync(Task previous)
     {
-        await previous;
+        try { await previous; }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"이전 연결 작업 오류 · {ex.GetType().Name}"); }
         await Task.Run(StopPlayer);
     }
 
@@ -167,5 +172,6 @@ internal sealed class CameraStreamSession : IAsyncDisposable
         _videoView.MediaPlayer = null;
         await Task.Run(_player.Dispose);
         _playerAccess.Dispose();
+        _videoView.Dispose();
     }
 }

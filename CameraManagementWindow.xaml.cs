@@ -70,19 +70,35 @@ namespace VideoMonitor
             CameraIdBox.Text = _selectedCamera.CameraId;
             CameraNameBox.Text = _selectedCamera.Name;
             IpAddressBox.Text = _selectedCamera.IpAddress;
-            RtspUrlBox.Text = _selectedCamera.RtspUrl;
+            ShowAddress(_selectedCamera);
 
             BuildingComboBox.SelectedItem =
                 CameraGroups.FirstOrDefault(
                     g => g.Cameras.Contains(_selectedCamera));
         }
 
+        private void ShowAddress(Camera camera)
+        {
+            RtspUrlBox.Clear();
+            AddressMode.SelectedIndex = (int)AddressEdit.Keep;
+            RtspUrlBox.IsEnabled = false;
+            AddressStatus.Text = RtspAddress.Describe(camera);
+        }
+
+        private void AddressMode_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (RtspUrlBox == null) return;
+            RtspUrlBox.Clear();
+            RtspUrlBox.IsEnabled = AddressMode.SelectedIndex == (int)AddressEdit.Replace;
+        }
+
         // 입력값 확인
         private bool TryReadForm(
             out string cameraId,
             out string name,
-            out CameraGroup? group)
+            out CameraGroup? group, out string address, bool adding)
         {
+            address = "";
             cameraId = CameraIdBox.Text.Trim();
             name = CameraNameBox.Text.Trim();
 
@@ -94,7 +110,23 @@ namespace VideoMonitor
                 return false;
             }
 
-            if (!RecordingService.ValidAddress(RtspUrlBox.Text.Trim()))
+            if (new[] { name, IpAddressBox.Text }.Any(text => text.Contains("rtsp", StringComparison.OrdinalIgnoreCase) &&
+                DiagnosticText.Redact(text) != text))
+            {
+                MessageBox.Show("인증 주소는 RTSP 주소 입력란에만 입력하세요.");
+                return false;
+            }
+            try
+            {
+                address = RtspAddress.Edit(adding ? null : _selectedCamera,
+                    (AddressEdit)AddressMode.SelectedIndex, RtspUrlBox.Password);
+            }
+            catch (ArgumentException ex)
+            {
+                MessageBox.Show(DatabaseService.SafeLog(ex.Message));
+                return false;
+            }
+            if (!RecordingService.ValidAddress(address))
             {
                 MessageBox.Show("호스트가 있는 RTSP 주소를 입력하세요.");
                 return false;
@@ -120,10 +152,11 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (Owner is MainWindow { IsShuttingDown: true }) return;
             if (!TryReadForm(
                 out string cameraId,
                 out string name,
-                out CameraGroup? group))
+                out CameraGroup? group, out string address, adding: true))
                 return;
 
             // 중복 ID 확인
@@ -145,14 +178,15 @@ namespace VideoMonitor
                 Name = name,
                 Building = group!.Name,
                 IpAddress = IpAddressBox.Text.Trim(),
-                RtspUrl = RtspUrlBox.Text.Trim()
+                RtspUrl = address
             };
 
+            if (!IsVisible || Owner is MainWindow { IsShuttingDown: true }) return;
             IsEnabled = false;
             try
             {
                 // 1. 데이터베이스에 먼저 저장
-                await _databaseService.SaveCameraAsync(camera);
+                await _databaseService.SaveCameraAsync(camera, allowUpdate: false);
 
                 // 2. 저장 성공 후 메모리에도 반영
                 group.Cameras.Add(camera);
@@ -177,7 +211,11 @@ namespace VideoMonitor
                 MessageBox.Show(
                     $"카메라 등록 실패\n{ex.GetType().Name}");
             }
-            finally { IsEnabled = true; }
+            finally
+            {
+                IsEnabled = true;
+                if (Owner is MainWindow { IsShuttingDown: true }) Close();
+            }
         }
 
         // 카메라 수정
@@ -185,6 +223,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (Owner is MainWindow { IsShuttingDown: true }) return;
             if (_selectedCamera == null)
             {
                 MessageBox.Show("수정할 카메라를 선택하세요.");
@@ -194,7 +233,7 @@ namespace VideoMonitor
             if (!TryReadForm(
                 out string cameraId,
                 out string name,
-                out CameraGroup? group))
+                out CameraGroup? group, out string address, adding: false))
                 return;
 
             bool duplicate = CameraItems.Any(c =>
@@ -217,10 +256,18 @@ namespace VideoMonitor
                 Name = name,
                 Building = group!.Name,
                 IpAddress = IpAddressBox.Text.Trim(),
-                RtspUrl = RtspUrlBox.Text.Trim()
+                RtspUrl = address
             };
 
             Camera selected = _selectedCamera;
+            var mode = (AddressEdit)AddressMode.SelectedIndex;
+            if ((mode is AddressEdit.RemoveCredentials or AddressEdit.ProtectLegacy || selected.AddressLocked) &&
+                MessageBox.Show(this, selected.AddressLocked ? "복호화되지 않은 주소를 새 주소로 덮어쓰시겠습니까?" :
+                    mode == AddressEdit.RemoveCredentials ? "주소에서 사용자 이름과 비밀번호를 삭제하시겠습니까?" :
+                    "이 Windows 계정으로 주소를 보호하시겠습니까? 다른 사용자나 PC에서 연결이 중단될 수 있습니다.",
+                    "RTSP 주소 변경", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                    != MessageBoxResult.Yes) return;
+
             string originalCameraId = selected.CameraId;
             if ((originalCameraId != cameraId || selected.RtspUrl != updatedCamera.RtspUrl) &&
                 _recordings?.HasSession(originalCameraId) == true)
@@ -229,13 +276,14 @@ namespace VideoMonitor
                 return;
             }
 
+            if (!IsVisible || Owner is MainWindow { IsShuttingDown: true }) return;
             IsEnabled = false;
             try
             {
                 // 1. DB 데이터 수정
                 await _databaseService.UpdateCameraAsync(
                     originalCameraId,
-                    updatedCamera);
+                    updatedCamera, selected.AddressVersion, mode == AddressEdit.Keep);
 
                 // 2. 건물 그룹이 바뀌었다면 이동
                 CameraGroup? oldGroup = CameraGroups.FirstOrDefault(
@@ -252,7 +300,11 @@ namespace VideoMonitor
                 selected.Name = updatedCamera.Name;
                 selected.Building = updatedCamera.Building;
                 selected.IpAddress = updatedCamera.IpAddress;
+                selected.AddressLocked = false;
+                selected.AddressVersion = updatedCamera.AddressVersion;
+                if (mode != AddressEdit.Keep) selected.LegacyCredentials = false;
                 selected.RtspUrl = updatedCamera.RtspUrl;
+                ShowAddress(selected);
 
                 CameraGrid.Items.Refresh();
 
@@ -264,9 +316,13 @@ namespace VideoMonitor
             catch (Exception ex)
             {
                 MessageBox.Show(
-                    $"카메라 수정 실패\n{ex.GetType().Name}");
+                    $"카메라 수정 실패 · 원본을 다시 조회하고 필요하면 주소를 재입력하세요.\n{ex.GetType().Name}");
             }
-            finally { IsEnabled = true; }
+            finally
+            {
+                IsEnabled = true;
+                if (Owner is MainWindow { IsShuttingDown: true }) Close();
+            }
         }
 
 
@@ -275,6 +331,7 @@ namespace VideoMonitor
             object sender,
             RoutedEventArgs e)
         {
+            if (Owner is MainWindow { IsShuttingDown: true }) return;
             if (_selectedCamera == null)
             {
                 MessageBox.Show("삭제할 카메라를 선택하세요.");
@@ -298,6 +355,7 @@ namespace VideoMonitor
 
             Camera camera = _selectedCamera;
 
+            if (!IsVisible || Owner is MainWindow { IsShuttingDown: true }) return;
             IsEnabled = false;
             try
             {
@@ -327,7 +385,11 @@ namespace VideoMonitor
                 MessageBox.Show(
                     $"카메라 삭제 실패\n{ex.GetType().Name}");
             }
-            finally { IsEnabled = true; }
+            finally
+            {
+                IsEnabled = true;
+                if (Owner is MainWindow { IsShuttingDown: true }) Close();
+            }
         }
 
 
@@ -339,6 +401,8 @@ namespace VideoMonitor
             CameraIdBox.Clear();
             CameraNameBox.Clear();
             IpAddressBox.Clear();
+            AddressMode.SelectedIndex = (int)AddressEdit.Replace;
+            AddressStatus.Text = "등록 시 전체 주소 입력";
             RtspUrlBox.Clear();
 
             if (CameraGroups.Count > 0)

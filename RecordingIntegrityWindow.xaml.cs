@@ -12,13 +12,23 @@ namespace VideoMonitor
         private readonly CancellationTokenSource _lifetime = new();
         private RecordingIntegrityResult? _result;
 
-        internal RecordingIntegrityWindow(RecordingIntegrityService service)
+        private readonly WindowWork _work;
+        private Task _check = Task.CompletedTask;
+
+        internal RecordingIntegrityWindow(RecordingIntegrityService service, WindowWork work)
         {
             InitializeComponent();
             _service = service;
+            _work = work;
         }
 
-        private async void RunCheck(object sender, RoutedEventArgs e)
+        private void RunCheck(object sender, RoutedEventArgs e)
+        {
+            if (CheckButton.IsEnabled && !_lifetime.IsCancellationRequested)
+                _check = _work.Run(CheckAsync);
+        }
+
+        private async Task CheckAsync()
         {
             if (!CheckButton.IsEnabled)
                 return;
@@ -80,10 +90,19 @@ namespace VideoMonitor
                 ? _result?.Issues : _result?.Items;
         }
 
-        private void Window_Closed(object? sender, EventArgs e)
+        private Task? _cancel;
+        internal void PrepareForShutdown()
         {
-            _lifetime.Cancel();
-            _lifetime.Dispose();
+            IsEnabled = false;
+            _cancel ??= _work.Run(_lifetime.CancelAsync);
+        }
+
+        private async void Window_Closed(object? sender, EventArgs e)
+        {
+            PrepareForShutdown();
+            try { await Task.WhenAll(_check, _cancel!); }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceError(DatabaseService.FailureReason(ex)); }
+            finally { _lifetime.Dispose(); }
         }
     }
 }

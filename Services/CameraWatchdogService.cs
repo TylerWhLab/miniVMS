@@ -68,11 +68,19 @@ internal sealed class CameraWatchdogService(TimeProvider? clock = null)
                 Remove(watch, "감시 해제 (프로그램 종료)");
             _watches.Clear();
             _updates.Writer.TryComplete();
-            _source?.Cancel();
-            _source?.Dispose();
-            _source = null;
+            if (_source != null)
+            {
+                _worker = DrainAsync(_worker, _source);
+                _source = null;
+            }
             return _worker;
         }
+    }
+
+    private static async Task DrainAsync(Task worker, CancellationTokenSource source)
+    {
+        try { await Task.WhenAll(worker, source.CancelAsync()).ConfigureAwait(false); }
+        finally { source.Dispose(); }
     }
 
     // 사용자 연결 요청마다 새 세대를 발급한다. 플레이어와 구독의 소유권은 영상 세션에 있다.
@@ -399,7 +407,7 @@ internal sealed class CameraWatchdogService(TimeProvider? clock = null)
     }
 
     internal static string RedactAddress(string text) =>
-        System.Text.RegularExpressions.Regex.Replace(text, @"(?i)rtsps?://\S+", "[RTSP 주소 생략]");
+        DiagnosticText.Redact(text);
 
     private static void Notify(Action action)
     {

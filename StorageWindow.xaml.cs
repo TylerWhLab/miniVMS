@@ -17,14 +17,17 @@ namespace VideoMonitor
         private readonly RecordingDeletionService? _deletion;
         private AutomaticRetentionResult? _shownExecution;
 
+        private readonly WindowWork _work;
+
         internal void PrepareForShutdown()
         {
+            _closed = true;
             IsEnabled = false;
-            if (_retentionWindow != null)
-                _retentionWindow.IsEnabled = false;
+            _retentionWindow?.PrepareForShutdown();
+            _integrityWindow?.PrepareForShutdown();
         }
 
-        internal void RequestDiskCheck() => _monitor.CheckNow();
+        internal void RequestDiskCheck() { if (!_closed) _monitor.CheckNow(); }
 
         private bool _isRefreshing;
         private bool _refreshPending;
@@ -42,12 +45,12 @@ namespace VideoMonitor
 
         private void RetentionButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_database == null || _deletion == null || _automatic == null)
+            if (_closed || _database == null || _deletion == null || _automatic == null)
                 return;
 
             if (_retentionWindow == null)
             {
-                _retentionWindow = new RecordingRetentionWindow(_database, _storageService, _deletion, _automatic) { Owner = this };
+                _retentionWindow = new RecordingRetentionWindow(_database, _storageService, _deletion, _automatic, _work) { Owner = this };
                 _retentionWindow.Closed += (_, _) => _retentionWindow = null;
                 _retentionWindow.Show();
                 return;
@@ -63,9 +66,10 @@ namespace VideoMonitor
 
         internal StorageWindow(string recordingPath, DatabaseService? databaseService,
             StorageMonitoringService monitor, AutomaticRetentionService? automatic,
-            RecordingDeletionService? deletion)
+            RecordingDeletionService? deletion, WindowWork work)
         {
             InitializeComponent();
+            _work = work;
             Closing += (_, e) =>
             {
                 if (IsDeleting)
@@ -172,7 +176,7 @@ namespace VideoMonitor
 
         private void IntegrityButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_integrityService == null)
+            if (_closed || _integrityService == null)
                 return;
 
             if (_integrityWindow != null)
@@ -184,7 +188,7 @@ namespace VideoMonitor
                 return;
             }
 
-            _integrityWindow = new RecordingIntegrityWindow(_integrityService) { Owner = this };
+            _integrityWindow = new RecordingIntegrityWindow(_integrityService, _work) { Owner = this };
             _integrityWindow.Closed += (_, _) => _integrityWindow = null;
             _integrityWindow.Show();
         }
@@ -205,7 +209,9 @@ namespace VideoMonitor
             await RefreshStorageInfoAsync();
         }
 
-        private async Task RefreshStorageInfoAsync(bool quiet = false)
+        private Task RefreshStorageInfoAsync(bool quiet = false) => _work.Run(() => RefreshCoreAsync(quiet));
+
+        private async Task RefreshCoreAsync(bool quiet)
         {
             if (_closed || _isRefreshing)
                 return;
@@ -244,7 +250,7 @@ namespace VideoMonitor
 
                 MessageBox.Show(
                     this,
-                    ex.Message,
+                    DatabaseService.FailureReason(ex),
                     "저장소 조회 오류",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);

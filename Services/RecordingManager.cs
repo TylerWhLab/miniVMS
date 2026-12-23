@@ -128,8 +128,12 @@ namespace VideoMonitor.Services
                 await StopCoreAsync(id);
             }
 
-            var service = CreateRecordingService(id);
-            lock (_sync) _services[id] = service;
+            RecordingService service;
+            lock (_sync)
+            {
+                if (_shutdown != null) return;
+                _services[id] = service = CreateRecordingService(id);
+            }
             try
             {
                 await service.StartAsync(camera);
@@ -219,7 +223,7 @@ namespace VideoMonitor.Services
                 try { await StartAsync(camera); }
                 catch (Exception ex)
                 {
-                    LogGenerated?.Invoke("ERROR", $"{camera.CameraId} 녹화 시작 실패: {ex.Message}");
+                    LogGenerated?.Invoke("ERROR", $"{camera.CameraId} 녹화 시작 실패: {DatabaseService.FailureReason(ex)}");
                 }
             }));
         }
@@ -237,7 +241,13 @@ namespace VideoMonitor.Services
         public ValueTask DisposeAsync()
         {
             lock (_sync)
-                return new ValueTask(_shutdown ??= StopAllAsync());
+            {
+                if (_shutdown != null) return new ValueTask(_shutdown);
+                // 일반 전체 중지와 달리 종료 실패를 호출자에게 전파한다.
+                var ids = _services.Keys.Union(_pending.Keys, _services.Comparer).ToArray();
+                return new ValueTask(_shutdown = Task.WhenAll(ids.Select(id =>
+                    Enqueue(id, () => StopCoreAsync(id)))));
+            }
         }
     }
 }

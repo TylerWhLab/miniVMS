@@ -18,7 +18,22 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
     internal bool RecoveryCompleted { get; private set; }
 
     // 파일별 예약과 별개로, 후보를 소비하는 전체 작업을 보호한다.
-    internal IDisposable? TryBegin() => _gate.Wait(0) ? new Batch(_gate) : null;
+    private volatile bool _stopping;
+
+    internal async Task StopAsync()
+    {
+        _stopping = true;
+        await _gate.WaitAsync().ConfigureAwait(false);
+        _gate.Release();
+    }
+
+    internal IDisposable? TryBegin()
+    {
+        if (_stopping || !_gate.Wait(0)) return null;
+        if (!_stopping) return new Batch(_gate);
+        _gate.Release();
+        return null;
+    }
 
     internal IDisposable? BeginAutomatic()
     {
@@ -61,6 +76,7 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         await LogAsync("INFO", $"녹화 파일 삭제 시작 {selected.Length}건");
         foreach (var item in selected.OrderBy(c => c.EndedAt).ThenBy(c => c.RecordingId))
         {
+            if (_stopping) result.StopReason ??= "종료 요청 · 남은 파일 처리 중단";
             if (result.StopReason != null)
             {
                 result.Add(new(item.RecordingId, item.FilePath, NOT_PROCESSED, result.StopReason));
@@ -92,7 +108,9 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
         RecordingDeletionItemResult outcome;
         try
         {
-            if (!RecoveryCompleted)
+            if (_stopping)
+                outcome = new(item.RecordingId, item.FilePath, SKIPPED, "종료 요청");
+            else if (!RecoveryCompleted)
                 outcome = new(item.RecordingId, item.FilePath, RECOVERY_REQUIRED, "이전 삭제 상태 복구 필요");
             else if (!RecordingService.ReserveDeletion(item.FilePath))
                 outcome = new(item.RecordingId, item.FilePath, SKIPPED, "활성 녹화 세션 또는 삭제 예약");
@@ -231,6 +249,8 @@ internal sealed class RecordingDeletionService(DatabaseService database, Storage
             var finalReason = initialReason;
             if (rows.Any(r => r.RecordingId != id && IsDuplicate(r.FilePath, path)))
                 skip = "동일 경로의 다른 이력 또는 참조 경로 확인 불가";
+            else if (_stopping)
+                skip = "종료 요청";
             else if (RecordingJournal.Pending(_root, path))
                 skip = "등록 보류";
             else if (policy != await database.LoadRetentionPolicyAsync(connection) ||

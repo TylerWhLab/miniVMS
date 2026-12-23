@@ -26,7 +26,7 @@ public partial class CameraReconnectWindow : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_saving) return;
+        if (_saving || Owner is MainWindow { IsShuttingDown: true }) return;
         if (!int.TryParse(InitialBox.Text, out int initial) || !int.TryParse(MaximumBox.Text, out int maximum) ||
             !int.TryParse(AttemptsBox.Text, out int attempts) || !int.TryParse(TimeoutBox.Text, out int timeout) ||
             !int.TryParse(ConcurrentBox.Text, out int concurrent))
@@ -49,7 +49,13 @@ public partial class CameraReconnectWindow : Window
             MessageBox.Show(this, "자동 재접속 설정을 저장하지 못했습니다. 설정 폴더의 쓰기 권한을 확인하세요.");
             return;
         }
-        finally { _saving = false; IsEnabled = true; }
+        finally
+        {
+            _saving = false;
+            IsEnabled = true;
+            if (Owner is MainWindow { IsShuttingDown: true }) Close();
+        }
+        if (!IsVisible) return;
         Policy = policy;
         DialogResult = true;
     }
