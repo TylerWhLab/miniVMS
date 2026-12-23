@@ -1,5 +1,27 @@
 # 17.6-D 시험 기록
 
+> **18단계 근거 대조 · 2026-12-23**
+> [최초 감사 53개](REQUIREMENTS_AUDIT.md) → [최종 판정](REQUIREMENTS_FINAL_AUDIT.md)은 구현 충족 47개·부분 6개다. 아래 기록은 17.6-D 당시 실행 결과이며 이번 문서화에서는 재실행하지 않았다. [경로 대조](REQUIREMENTS_FIX_D_RECHECK.md)와 [시계열 재집계](PERFORMANCE_REPORT.md)를 함께 본다.
+
+**복사본 비교 시점** · 17.6-D 실행 직전의 SHA-256 차이 0건은 당시 기록이다. 18단계에서 현재 작업 트리와 보존된 복사본을 다시 비교하면 84개 중 79개가 바이트 단위로 같고 시험 파일 5개는 CRLF와 LF 차이만 있다. 줄바꿈 통일 후 84개 모두 일치한다. 대상은 Tests의 AutomaticRetentionTests.csproj·PlaybackTests.cs·StabilityTests.cs와 WatchdogTests의 ReconnectTests.cs·WatchdogTests.csproj다.
+
+|증거 유형|판정과 적용 범위|
+|---|---|
+|자동 단언|전용 경로 단일 실행 PASS. 456 − (보존 38 + 재생 24) = 394/394. 독립 시험 사례 수로 환산하지 않는다.|
+|실제 구성요소|격리 PostgreSQL 4종, 고정 NTFS 파일, 합성 MP4와 FFmpeg·ffprobe, LibVLC 재생·정지 등 아래 명시된 조건에서 PASS|
+|대역 및 비표시 창|시간·용량·프레임·녹화 자식·4+4+4 계수와 비표시 STA를 이용한 개별 단언 PASS. 통합 관점 PARTIAL|
+|경로 대조|기본 TEMP 3종 FAIL(112/199)과 동일 DLL의 전용 경로 PASS를 모두 보존한다. 미통과 87개에는 실패 지점과 그 뒤의 미실행 단언이 포함된다.|
+|사용자 수동 시험|[정지 화면 7장](SCREENSHOT_INDEX.md)의 촬영 조건·수행자·지속 시간은 NOT_VERIFIED. 실제 Release WPF·RTSP 통합, 장애 조합, 동시 부하·장시간·반복, 타 계정 DPAPI, 실제 clean clone·빈 캐시 시험은 17.6-D 기준 NOT_RUN|
+
+재검증 명령에서 `$runner`는 동일 복사본의 scripts/Validate.ps1, `$ownTmp`는 시험 계정 소유의 새 고정 NTFS 루트다. 아래는 과거 대조 명령이다. 새 시험은 [격리 절차](INSTALLATION.md)를 먼저 따른다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner -SkipBuild -Dedicated -SuiteSet Deletion
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $runner -SkipBuild -Dedicated -TempRoot $ownTmp
+```
+
+---
+
 2026-12-23 · Windows 전용 · 결과는 [실행별 원본 수치](evidence/validation-summary.csv), [성능 기록](PERFORMANCE_TEST_RESULTS.md), [최종 감사](REQUIREMENTS_FINAL_AUDIT.md)와 함께 본다.
 
 **보완 검증 최종 결과는 394/394 PASS**다. [보완 보고서](REQUIREMENTS_FIX_D_RECHECK.md) 및 [두 경로의 실행 수치](evidence/recheck-summary.csv)를 참조한다. 실제 앱 통합·장시간 시험은 NOT_RUN이다.
