@@ -6,10 +6,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <DefaultItemExcludes>$(DefaultItemExcludes);validation-output/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="Tests\**\*.cs;WatchdogTests\**\*.cs;SafetyTests\**\*.cs;ShutdownTests\**\*.cs;CameraManagementTests\**\*.cs" />
+    <Compile Remove="Tests\**\*.cs;WatchdogTests\**\*.cs;SafetyTests\**\*.cs;ShutdownTests\**\*.cs;CameraManagementTests\**\*.cs;DiagnosticsTests\**\*.cs" />
+    <InternalsVisibleTo Include="DiagnosticsTests" />
     <InternalsVisibleTo Include="CameraManagementTests" />
     <InternalsVisibleTo Include="ShutdownTests" />
     <Folder Include="Client\" />

@@ -1,0 +1,107 @@
+# 17.6-D 시험 기록
+
+2026-12-23 · Windows 전용 · 결과는 [실행별 원본 수치](evidence/validation-summary.csv), [성능 기록](PERFORMANCE_TEST_RESULTS.md), [최종 감사](REQUIREMENTS_FINAL_AUDIT.md)와 함께 본다.
+
+**보완 검증 최종 결과는 394/394 PASS**다. [보완 보고서](REQUIREMENTS_FIX_D_RECHECK.md) 및 [두 경로의 실행 수치](evidence/recheck-summary.csv)를 참조한다. 실제 앱 통합·장시간 시험은 NOT_RUN이다.
+
+## 1. 재현 방법
+
+전용 Windows 계정이나 VM에서 저장소 루트로 이동한다. PowerShell 5.1, .NET 10 Desktop Runtime과 대상 프레임워크를 지원하는 SDK, 동일한 폴더의 FFmpeg와 ffprobe, PostgreSQL의 initdb·postgres·pg_ctl·psql이 필요하다. 사용 환경은 SDK 11.0.101, 런타임 10.0.16, FFmpeg 9.1, PostgreSQL 18.7이다. 기존 사용자 설정을 상속하는 일상 셸과 운영 DB를 사용하지 않는다.
+
+- 새 로컬 고정 NTFS 시험 루트를 준비한다. 임시 폴더 생성과 삭제 권한, 드라이브부터 **모든 상위 폴더**에 대한 속성 읽기와 보호 핸들 열기가 가능해야 한다. Junction이나 심볼릭 링크를 루트로 쓰지 않는다. 실제 데이터와 분리한다.
+- 기본 경로가 다르면 스크립트의 `-Pg`에 PostgreSQL bin 폴더, `-Ffmpeg`에 실행 파일, `-TempRoot`에 전용 임시 폴더를 전달한다. 전용 조건을 확인한 뒤 `-Dedicated`를 붙인다. 이 옵션은 사용자의 확인 표시이며 계정 격리를 생성하지 않는다.
+- 기본 전체 실행은 첫 번째 명령, 별도 소스 검증은 두 번째 명령이다. 각각 **독립적으로** 실행한다. 최초 검증은 아래의 분리 명령을 썼다. 보완 검증은 같은 복사본에서 경로 대조 후 전체를 한 번에 실행했다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Validate.ps1 -Dedicated
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Validate.ps1 -SourceCopy -Dedicated
+```
+
+실행기는 도구와 버전, 스위치 조합을 확인한다. 각 DB 시험 전에 포트 점유 여부를 검사해 사용 중이면 중단한다. 새 임의 디렉터리, 임의 SCRAM 암호와 127.0.0.1만 사용한다. postgres 프로세스를 직접 시작해 소유한 PID와 postmaster.pid를 비교한다. psql과 시험 코드에서 SHOW data_directory를 확인한 후에만 시험용 스키마를 만든다. finally에서 동일한 디렉터리와 PID일 때만 fast stop하고 프로세스 반환을 확인한다. 기존 클러스터를 재사용하지 않는다.
+
+결과는 `validation-output/<실행 ID>/summary.csv`와 같은 폴더의 각 시험별 .log에 있다. 로그는 통과 문구와 오류 종류 위주로 필터링한다. 일부 문구는 가림 처리되어 CSV의 실행 중 집계보다 적을 수 있다. 코드 0, 기대 단언 수 일치, DB 시험은 경로 확인과 소유 서버 종료까지 요구한다. 스크립트 자체의 디스크 접근 오류가 있으면 해당 실행도 실패로 다룬다. 새 임시 DB, test.pw, 시험 MP4와 대형 빌드 결과는 공개하지 않는다. 자동 정리로 다른 데이터를 지우지 않도록 임시 폴더는 남긴다.
+
+## 2. 실제 실행 및 빌드 근거
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Validate.ps1 -BuildOnly
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Validate.ps1 -SkipBuild -Dedicated
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Validate.ps1 -BuildOnly -SourceCopy
+$copy = 'validation-output/42b8dba24cc743bc8b9741cc1271ff93/src'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$copy/scripts/Validate.ps1" -SkipBuild -Dedicated -SuiteSet Other
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$copy/scripts/Validate.ps1" -SkipBuild -Dedicated -SuiteSet Deletion
+dotnet list VideoMonitor.csproj package --vulnerable --include-transitive
+```
+
+- 처음 작업 트리의 BuildOnly는 c26ec9b8c0ad4889a6bed0785aadff0f에서 0, 전체 SkipBuild 실행 a3e4d325fe864b2b973d1d5c98840d4d는 1이다. 빌드는 NuGet 복원을 허용한 환경에서 수행하고 시험 실행은 별도 샌드박스 계정에서 했다. 앱 기본 Debug·Release와 6개 시험 프로젝트 빌드 경고·오류 각 0개다.
+- 시험 예외 처리와 DB 시각 보완 후 일반 작업 트리 재빌드 051c9cac360d44a383e9f8a6c5872d06에서 앱 두 구성은 통과했으나 ShutdownTests 출력의 VideoMonitor.dll 잠금으로 MSB3026/3027/3021이 발생했다. 경고 10개, 오류 2개, 코드 1이다. 재시도 1회 지정도 코드 1이었다. 잠금을 가진 프로세스를 종료하지 않았다.
+- 최종 소스 복사 빌드 42b8dba24cc743bc8b9741cc1271ff93은 0이다. `git ls-files --cached --others --exclude-standard` 중 빌드용 소스·프로젝트·XAML·스크립트 84개만 복사했다. 해시 차이 0개다. 기존 bin, obj, 배포 artifacts, 비밀 파일, 사용자 설정은 가져오지 않았다. 새 복사본의 기본 Debug와 Release 및 시험 6개를 각각 빌드했고 8개 단계 모두 경고·오류 0, 코드 0이다. 창 8개의 XAML 이름 147개·이벤트 연결 81개를 구성별로 생성 파일과 대조해 불일치가 없었다. 실제 clone과 빈 패키지 캐시에서의 검증은 NOT_RUN이다.
+- 복사본의 시험 기록은 위 $copy 아래 validation-output의 f216661a50284117ba05d8178b8c58fb(Other, 0), 944fc831c7f44b8c87e274a26920088c(Deletion, 1)이다. 공개 요약에서 각각 other, deletion이다.
+- 실제 빌드 명령은 `dotnet build VideoMonitor.csproj -c Debug -p:NuGetAudit=false -v:q`, Release는 같은 명령의 구성만 Release로 바꿨다. 시험은 `dotnet build <프로젝트 파일> -p:NuGetAudit=false -v:q`다. 스크립트의 프로젝트 배열과 테스트별 DLL·인수를 참조한다. 보안 감사는 별도로 실행했다. 첫 조회는 샌드박스 NU1301, 코드 1이었다. 허용된 재조회는 코드 0이며 현재 원본 기준 앱의 직접·전이 의존성에서 알려진 취약 패키지 보고가 없었다. 별도 FFmpeg·PostgreSQL 실행 파일과 취약점 DB 자체의 완전성까지 검증한 결과는 아니다.
+- 초기 신규 시험 빌드는 WPF 생성 파일 누락 CS2001, 편집 중 모델 연동 미완료 CS1061, 시험 큐 형식 오타 CS0234로 각각 실패했다. 앱 선행 빌드·모델 연결과 ConcurrentQueue 수정 뒤 해소했다. Windows PowerShell의 BOM 없는 한글 정규식 해석 오류도 코드 1로 확인해 유니코드 이스케이프로 바꿨다.
+
+## 3. 시험 소스와 단언 보존
+
+Tests의 프로젝트와 C# 4개, WatchdogTests의 프로젝트와 C# 2개를 추적 후보로 복원했다. 실제 계정 정보가 아닌 가림 시험 표식과 임시 암호 파일 참조를 확인했다. 생성물은 제외했다. 기존 fixture는 C의 LegacyFixture.sql 이벤트 트리거였다. 이를 제거하고 SafetyTests/Program.cs, ShutdownTests/Program.cs, Tests/IsolatedDatabase.cs에서 새 스키마 초기화 직후 CreateGroupAsync와 SaveCameraAsync로 그룹 및 CAM-01 한 건을 명시적으로 준비한다. 제품은 빈 DB를 유지한다. CameraManagementTests도 자체 그룹과 카메라를 준비한다.
+
+- 기존 공통 38개 보존 + 24개 재생 = 62개다. isolated-db는 이에 DB 21개를 더하고 playback-guards는 채널 4개를 더한다. 기준은 59 + 83 + 66 + 31 + 68 + 57 + 70 − 62 = **372개**다. 반복 실행은 더하지 않았다.
+- 기존 안정성 시험은 10ms 단위로 조회 실패·복구를 연속 검증한다. 각 표본마다 검사를 호출하도록 시험의 databaseInterval만 0으로 명시했다. 기존 검사 횟수와 단언은 유지했다. 제품 기본은 약 30초다. 기존 예외의 미처리로 JIT 선택창이 발생할 수 있어 세 콘솔 시험의 진입점에서 실패를 잡고 예외 종류·줄과 코드 1을 반환한다. 단언을 제거하거나 조건을 완화하지 않았다.
+- obj/DiagnosticsCheck의 단독 창 수명·표본 원리는 DiagnosticsTests에 반영했다. obj/FixAAuto·FixAManual·FixAMonitor 등은 과거 호환 사본 또는 추가 시험이며 이번 372개에는 포함되지 않는다. PlaybackUI·WatchdogUI·ReconnectUI 등은 이전 임시 경로·별도 입력을 전제한 통합 도구다. 이번에 실행하거나 동일한 자동 검증으로 간주하지 않았다.
+
+## 4. 결과와 실패 분석
+
+### 최초 검증과 실패 기록
+
+| 시험 | 기준 | 최초 통과 / 코드 | 소스 복사본 통과 / 코드 | 판정 |
+|---|---:|---:|---:|---|
+| SafetyTests | 59 | 3 / -532462766 | 3 / 1 | FAIL |
+| isolated-db | 83 | 72 / 1 | 72 / 1 | FAIL |
+| playback-guards | 66 | 66 / 0 | 66 / 0 | PASS |
+| stability | 31 | 31 / 0 | 31 / 0 | PASS |
+| WatchdogTests | 68 | 68 / 0 | 68 / 0 | PASS |
+| ShutdownTests | 57 | 37 / -532462766 | 37 / 1 | FAIL |
+| CameraManagementTests | 70 | 70 / 0 | 70 / 0 | PASS |
+| DiagnosticsTests | 신규 22 | 22 / 0 | 22 / 0 | PASS |
+
+최초 검증에서는 기준선 중 **285/372개 통과**였다. 중복 제거 후 87개가 통과하지 않았다. 이를 87개의 단언 실패로 세지 않았다. Safety의 네 번째 단언과 isolated-db의 DB 전용 11번째 단언에서 실패했다. Shutdown은 37개 뒤 삭제 결과 대기 중 시간 초과로 다음 단언에 도달하지 못했다. 신규 22개는 별도 집계다.
+
+- 상위 폴더를 RecordingFileGuard.cs 36–50과 같은 접근·공유 모드로 여는 별도 읽기 검사에서 임시 폴더 기준 세 단계 위와 작업 폴더 기준 네 단계 위의 공통 프로필 폴더가 Windows 오류 5로 거절됐다. RecordingDeletionService.cs 201 부근에서 파일을 보호해야 선점·삭제로 진행한다. 선점 실패 뒤 미처리 집계, 실제 만료 파일 삭제, 삭제 뒤 DB 결과 기록 대기까지 도달하는 시험의 전제와 맞지 않는다. 이 환경에서 세 경로의 정상 완료를 입증할 수 없다.
+- 별도 NTFS 임시 폴더를 생성해 쓰기 가능 여부만 확인했다. 샌드박스 쓰기는 거절됐고 일반 계정은 표식 파일만 쓸 수 있었다. ACL과 제품의 보호 조건은 변경하지 않았다. 시험 데이터에만 접근했으며 DB 시험의 새 서버는 경로 확인 및 종료를 검증했다.
+- 실패한 초기 실행에서 미처리 예외로 JIT 디버거 선택창이 보고됐다. 이후 처리된 오류로 반환되는 것을 재검증했다. 초기 디버거가 잠근 것으로 추정되는 출력의 실제 점유 주체는 확인하지 않았다.
+
+### 보완 검증 결과
+
+동일한 소스 복사본의 빌드 입력 84개가 현재 작업 트리와 일치했다. 기존 기본 TEMP의 삭제 시험만 다시 실행해 Safety 3/59, isolated-db 72/83, Shutdown 37/57과 각 코드 1을 재현했다. 동일한 접근 및 공유 조건에서 샌드박스가 개인 프로필의 속성을 읽지 못했고, 일반 로그인에서는 이 경로의 핸들이 모두 열렸다. 샌드박스 자체의 새 임시 폴더에서는 7/7개가 열렸다. 해당 경로를 `-TempRoot`로 지정해 전체를 실행했다.
+
+| 시험 | 통과 / 기준 | 종료 코드 |
+|---|---:|---:|
+| SafetyTests | 59 / 59 | 0 |
+| isolated-db | 83 / 83 | 0 |
+| playback-guards | 66 / 66 | 0 |
+| stability | 31 / 31 | 0 |
+| WatchdogTests | 68 / 68 | 0 |
+| ShutdownTests | 57 / 57 | 0 |
+| CameraManagementTests | 70 / 70 | 0 |
+| DiagnosticsTests | 22 / 22 | 0 |
+
+공통 62개를 제외한 기존 372개와 신규 22개가 모두 통과했다. DB 4종의 경로 대조와 소유 서버 종료를 확인했다. 세 실패는 시험 경로 권한에 따른 것으로 판정했다. 제품 코드·스크립트·단언은 변경하지 않았다. 아래 장애 표에는 보완 결과를 반영했다.
+
+## 5. 진단과 장애 시험
+
+14:46:47.814~14:46:47.881 KST에 진단 변경 전 Release에서 같은 빌드로 창을 생성했다. `dotnet build DiagnosticsTests/DiagnosticsTests.csproj -c Release --no-dependencies --no-restore -v:q`와 해당 Release DLL 실행은 코드 0이었다. 첫 샘플 전 비활성, 첫 샘플을 받은 서비스로 창을 열었을 때 활성 두 단언이 통과했다. 4+4+4는 VmsDiagnostics 계수 대역이다. 기존 창은 ICommand/CanExecute 없이 XAML의 IsEnabled=False를 ShowSample에서 바꾸고, 파일 대화상자 후 쓰기 동안 비활성화했다. Dispatcher·창 수명과 모달에서 입력 제한은 가능하지만 사용자가 관찰한 지속 비활성은 재현하지 못했다. 실제 부하와 물리 클릭은 NOT_RUN이다.
+
+| 조건 및 방식 | 예상 | 실제·근거 | 복구와 판정 |
+|---|---|---|---|
+| 진단 취소·중복 파일·쓰는 중 오류 | 덮어쓰기 금지, 실패 안내와 재시작 | D1–9,17. 실제 CreateNew와 스트림 오류 대역 | 다른 이름 재시작 PASS |
+| 느린 writer와 수집 종료 | 누락 감지, 대기분 배출 뒤 파일 반환 | D15–18,22. 대역으로 64개 대기 후 초과, 실제 740개 이상 누적 | 독점 열기 PASS |
+| DB 확인 지연·장애 | 중첩 없이 UNKNOWN→ERROR→ONLINE 전이 | D19–20, T4–12. 조회 함수 대역, I 최초 6건은 실제 격리 SQL 오류 | 복구·취소 PASS, 물리 DB 재시작 NOT_RUN |
+| 단일·전체 송출 중단과 정책 변경 | 재시도 한도·세대 유지 | W42–68, C57–70. 프레임·시간 대역 | 최신 정책 복귀 PASS, 실제 송출 NOT_RUN |
+| 소유 FFmpeg 입력 단절 | REC 해제, 소유 프로세스만 정리 | T20–31. 루프백 협상 중 실제 입력 단절과 별도 종료 대역 | 종료 확인 PASS, 정상 녹화 중 강제 장애 NOT_RUN |
+| MP4 손상·누락·접근 실패 | 오류 파일을 정상으로 취급하지 않음 | T17–19 실제 합성 및 절단, P 검증 오류 대역 | 절단 감지 PASS. 실재생 누락·권한 UI NOT_RUN |
+| 모의 공간 부족·저장소 오류 | CRITICAL만 공간 삭제, 오류 시 차단 | P5–23, B2–14, I 정책. 용량 대역 | 전이 및 격리 파일 삭제·목표 도달 중단 PASS (I 17–18) |
+| 활성 재생·등록 대기 보호 | 파일과 이력 보존 | P 재생21–24·공통36–38, C53–56 | A 29,38,44 및 B 43–44 PASS. 보호 중 거부 및 중지 후 반환 확인 |
+| 선점·결과 기록 실패 | 후속 중단, 이력 복구 | A 4–12, I 11–16, B 38–39. 격리 파일과 실제 SQL 트리거 | 후속 중단, 결과 커밋·복구 PASS |
+| DB 중단 중 녹화·종료와 재시작 | 저널 보존과 한 번만 등록 | T23, I 초기 SQL, A 37–46, B 55–57. 시험 테이블 이름 변경과 녹화 자식 대역 | 등록 복구 PASS. 서버 실제 중단과 앱 재기동 NOT_RUN |
+| 여러 작업 중 종료 | 공유 자원은 실제 반환 후 해제 | B38–54·C48–50·W67–68·D12–13,22. 비표시 창, 합성 파일 재생과 지연 대역 | 개별 PASS, 4+4+4·삭제·연속 CSV 동시 종료 NOT_RUN |
+
+네이티브 작업 반환 지연 대역은 무응답 장치를 실제로 재현한 결과가 아니다. 실제 디스크 고갈, 전원 차단, 타 프로세스 강제 종료는 수행하지 않았다. [사용자 절차](REQUIREMENTS_FIX_D.md)를 참조한다.

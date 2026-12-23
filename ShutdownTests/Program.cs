@@ -13,6 +13,16 @@ using VideoMonitor.Services;
 using static VideoMonitor.Models.StorageHealthStatus;
 using static VideoMonitor.Models.RecordingRetentionPolicy;
 
+try { await RunSuiteAsync(args); }
+catch (Exception error)
+{
+    // 예외 원문과 경로를 노출하지 않고 시험 실패를 호출자에게 전달한다.
+    Console.Error.WriteLine($"FAIL {error.GetType().Name} line {new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber()}");
+    Environment.ExitCode = 1;
+}
+
+static async Task RunSuiteAsync(string[] args)
+{
 // 격리 경로에서만 q 수신 후 마지막 CSV를 만드는 소유 프로세스 대역이다.
 if (args.FirstOrDefault() == "-hide_banner")
 {
@@ -64,6 +74,10 @@ var storage = new StorageManagementService(root, () => new StorageInfo
 });
 await using var db = new DatabaseService(cs.ConnectionString, root, folder, storage);
 await db.InitializeAsync();
+// 전용 클러스터의 새 시험 스키마에만 FK 기준 행을 준비한다.
+var fixtureGroup = await db.CreateGroupAsync("건물 A");
+await db.SaveCameraAsync(new Camera { CameraId = "CAM-01", Name = "시험",
+    GroupId = fixtureGroup.Id, Building = fixtureGroup.Name, RtspUrl = "rtsp://127.0.0.1/test" }, false);
 
 var limit = TimeSpan.FromSeconds(10);
 var results = Channel.CreateUnbounded<StorageHealthStatus>();
@@ -409,4 +423,5 @@ async Task ExerciseWindows()
     await failedClose.Task.WaitAsync(limit);
     Check(!failure.Title.Contains(marker) && !failure.IsEnabled && await retained.CheckConnectionAsync(default)
         && Field(failure, "_libVlc").GetValue(failure) == null, "저널 종료 예외 시 풀 유지·독립 엔진 해제·실패 안내");
+}
 }

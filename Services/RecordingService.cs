@@ -83,6 +83,7 @@ namespace VideoMonitor.Services
         public event Action<bool>? RecordingStateChanged;
 
         public bool IsRecording => ProcessRunning == true;
+        internal Process? OwnedProcess => _process;
         internal bool? ProcessRunning
         {
             get

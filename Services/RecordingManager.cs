@@ -46,6 +46,23 @@ namespace VideoMonitor.Services
             }
         }
 
+        // 소유한 프로세스만 집계한다. 구성 변경 전후의 CPU 누적값은 비교하지 않는다.
+        internal FfmpegUsage? MeasureFfmpeg()
+        {
+            RecordingService[] services;
+            lock (_sync) services = _services.Values.ToArray();
+            try
+            {
+                var processes = services.Select(s => s.OwnedProcess).OfType<System.Diagnostics.Process>()
+                    .Where(p => !p.HasExited).OrderBy(p => p.Id).ToArray();
+                return new(string.Join(",", processes.Select(p => $"{p.Id}/{p.StartTime.Ticks}")),
+                    TimeSpan.FromTicks(processes.Sum(p => p.TotalProcessorTime.Ticks)),
+                    processes.Sum(p => p.WorkingSet64));
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception
+                or UnauthorizedAccessException or NotSupportedException) { return null; }
+        }
+
         internal (int? Processes, int? Cameras) Counts()
         {
             RecordingService[] snapshot;

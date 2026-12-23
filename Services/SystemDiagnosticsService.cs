@@ -1,7 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.IO;
-using System.Text;
 using System.Threading;
 using VideoMonitor.Models;
 
@@ -10,13 +7,35 @@ namespace VideoMonitor.Services;
 internal sealed class SystemDiagnosticsService(
     Func<CancellationToken, Task<VmsDiagnostics>> readResources,
     Func<CancellationToken, Task<bool?>> checkDatabase,
-    TimeSpan? interval = null)
+    TimeSpan? interval = null, TimeSpan? databaseInterval = null)
 {
     internal const int Capacity = 720;
     private readonly object _sync = new();
     private readonly Queue<SystemDiagnosticsSnapshot> _history = new();
     private CancellationTokenSource? _source;
     private readonly List<Task> _exports = [];
+    private DiagnosticsCsv? _recording;
+    internal CsvStatus? Recording { get { lock (_sync) return _recording?.Status; } }
+    internal event Action? RecordingChanged;
+
+    internal Task StartRecordingAsync(string path)
+    {
+        lock (_sync)
+        {
+            ObjectDisposedException.ThrowIf(_shutdown != null, this);
+            if (_recording is { Completion.IsCompleted: false })
+                throw new InvalidOperationException("기존 파일 종료를 기다려 주세요.");
+            _recording = new DiagnosticsCsv(path);
+            _ = _recording.Completion.ContinueWith(_ => RecordingChanged?.Invoke(), TaskScheduler.Default);
+            return _recording.Ready;
+        }
+    }
+
+    internal Task StopRecordingAsync()
+    {
+        lock (_sync) return _recording?.StopAsync() ?? Task.CompletedTask;
+    }
+
     private Task? _shutdown, _cancel;
     private Task _worker = Task.CompletedTask;
     private SystemDiagnosticsSnapshot? _current;
@@ -48,7 +67,7 @@ internal sealed class SystemDiagnosticsService(
     internal Task ShutdownAsync()
     {
         lock (_sync)
-            return _shutdown ??= Task.WhenAll(StopAsync(), DrainExportsAsync(_exports.ToArray()));
+            return _shutdown ??= Task.WhenAll(StopAsync(), StopRecordingAsync(), DrainExportsAsync(_exports.ToArray()));
     }
 
     private static async Task DrainExportsAsync(Task[] exports)
@@ -77,10 +96,24 @@ internal sealed class SystemDiagnosticsService(
         var token = source.Token;
         TimeSpan? lastCpu = null;
         long lastTick = 0;
+        FfmpegUsage? previousGroup = null;
+        var period = interval ?? TimeSpan.FromSeconds(5);
+        var dbPeriod = databaseInterval ?? TimeSpan.FromSeconds(30);
+        long lastProbe = 0;
+        Task<(bool? Result, DateTimeOffset At)>? probe = null;
+        string database = "UNKNOWN";
         DateTimeOffset? lastCheck = null;
+
+        async Task<(bool?, DateTimeOffset)> ProbeAsync()
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(3));
+            try { return (await checkDatabase(limit.Token).ConfigureAwait(false), DateTimeOffset.Now); }
+            catch (Exception) { return (false, DateTimeOffset.Now); }
+        }
         try
         {
-            using var timer = new PeriodicTimer(interval ?? TimeSpan.FromSeconds(5));
+            using var timer = new PeriodicTimer(period);
             do
             {
                 token.ThrowIfCancellationRequested();
@@ -97,9 +130,30 @@ internal sealed class SystemDiagnosticsService(
                 var measured = DateTimeOffset.Now;
                 var tick = Stopwatch.GetTimestamp();
                 var cpu = Read(() => process.TotalProcessorTime);
-                var percent = Cpu(lastCpu, cpu, Stopwatch.GetElapsedTime(lastTick, tick), Environment.ProcessorCount);
+                var elapsed = Stopwatch.GetElapsedTime(lastTick, tick);
+                var percent = Cpu(lastCpu, cpu, elapsed, Environment.ProcessorCount);
+                var group = resources.Ffmpeg;
+                double? childCpu = group != null && previousGroup?.Processes == group.Processes
+                    ? Cpu(previousGroup.Cpu, group.Cpu, elapsed, Environment.ProcessorCount) : null;
+                previousGroup = group;
+                long missing = lastTick == 0 ? 0 : Math.Max(0, (long)Math.Round(elapsed / period) - 1);
                 lastCpu = cpu;
                 lastTick = tick;
+                // 최초 확인 후에는 수집을 막지 않고 완료한 결과만 소비한다.
+                bool initial = lastProbe == 0;
+                if (probe == null && (initial || Stopwatch.GetElapsedTime(lastProbe, tick) >= dbPeriod))
+                {
+                    lastProbe = tick;
+                    probe = ProbeAsync();
+                }
+                if (probe != null && (initial || probe.IsCompleted || dbPeriod == TimeSpan.Zero))
+                {
+                    var (result, checkedAt) = await probe;
+                    database = result switch { true => "ONLINE", false => "ERROR", null => "UNKNOWN" };
+                    lastCheck = result.HasValue ? checkedAt : null;
+                    probe = null;
+                }
+                token.ThrowIfCancellationRequested();
                 var gc = GC.GetGCMemoryInfo();
                 var sample = new SystemDiagnosticsSnapshot(measured,
                     Read(() => measured - new DateTimeOffset(process.StartTime)), percent,
@@ -107,25 +161,14 @@ internal sealed class SystemDiagnosticsService(
                     GC.GetTotalMemory(false), gc.Index == 0 ? null : gc.HeapSizeBytes,
                     Read(() => process.Threads.Count), Read(() => process.HandleCount),
                     GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
-                    resources, "UNKNOWN", lastCheck);
-
-                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-                limit.CancelAfter(TimeSpan.FromSeconds(3));
-                bool? connected;
-                try { connected = await checkDatabase(limit.Token); }
-                catch (Exception) { connected = false; }
-                token.ThrowIfCancellationRequested();
-                if (connected.HasValue)
-                {
-                    lastCheck = DateTimeOffset.Now;
-                    sample = sample with { Database = connected.Value ? "ONLINE" : "ERROR", LastDatabaseCheck = lastCheck };
-                }
+                    resources, database, lastCheck, childCpu, missing);
 
                 lock (_sync)
                 {
                     if (_history.Count >= Capacity) _history.Dequeue();
                     _history.Enqueue(sample);
                     _current = sample;
+                    _recording?.Append(sample);
                 }
                 try { Updated?.Invoke(sample); }
                 catch (Exception ex) { Trace.TraceWarning($"진단 표시 실패 · {ex.GetType().Name}"); }
@@ -134,6 +177,7 @@ internal sealed class SystemDiagnosticsService(
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
+            if (probe != null) await probe;
             lock (_sync) _source = null;
             try { if (_cancel != null) await _cancel; }
             finally { source.Dispose(); }
@@ -146,36 +190,11 @@ internal sealed class SystemDiagnosticsService(
         {
             ObjectDisposedException.ThrowIf(_shutdown != null, this);
             _exports.RemoveAll(t => t.IsCompleted);
-            var export = WriteCsvAsync(path, History);
+            var samples = History;
+            var export = Task.Run(() => DiagnosticsCsv.ExportAsync(path, samples));
             _exports.Add(export);
             return export;
         }
     }
 
-    private static Task WriteCsvAsync(string path, SystemDiagnosticsSnapshot[] samples)
-    {
-        return Task.Run(async () =>
-        {
-            if (!Path.GetExtension(path).Equals(".csv", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("CSV 경로가 필요합니다.");
-            await using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            await using var writer = new StreamWriter(file, new UTF8Encoding(true));
-            await writer.WriteLineAsync("MeasuredAt,UptimeSeconds,CpuPercent,WorkingSetBytes,PrivateMemoryBytes," +
-                "ManagedHeapBytes,GcHeapSizeBytes,Threads,Handles,Gen0,Gen1,Gen2,LivePlayers,PlaybackPlayers," +
-                "RecordingProcesses,RecordingCameras,OnlineCameras,ReconnectingCameras,PlaybackHandles," +
-                "Watchdog,Reconnect,Storage,Retention,Database,LastDatabaseCheck");
-            foreach (var s in samples)
-            {
-                var r = s.Vms;
-                object?[] row = [s.MeasuredAt.ToString("O"), s.Uptime?.TotalSeconds, s.CpuPercent,
-                    s.WorkingSetBytes, s.PrivateMemoryBytes, s.ManagedHeapBytes, s.GcHeapSizeBytes, s.ThreadCount,
-                    s.HandleCount, s.Gen0, s.Gen1, s.Gen2, r.LivePlayers, r.PlaybackPlayers, r.RecordingProcesses,
-                    r.RecordingCameras, r.OnlineCameras, r.ReconnectingCameras, r.PlaybackHandles, r.Watchdog,
-                    r.Reconnect, r.Storage, r.Retention, s.Database, s.LastDatabaseCheck?.ToString("O")];
-                // 고정 상태 코드와 수치만 내보낸다. 경로, 주소, 로그 원문은 포함하지 않는다.
-                await writer.WriteLineAsync(string.Join(",", row.Select(value => value == null ? "UNKNOWN" :
-                    DatabaseService.SafeLog(Convert.ToString(value, CultureInfo.InvariantCulture) ?? "UNKNOWN"))));
-            }
-        });
-    }
 }
