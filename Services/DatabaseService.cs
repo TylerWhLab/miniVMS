@@ -239,71 +239,50 @@ namespace VideoMonitor.Services
                 await command.ExecuteNonQueryAsync();
             }
 
-            // 기본 건물 그룹 등록
-            await EnsureCameraGroupAsync("건물 A");
-            await EnsureCameraGroupAsync("건물 B");
-
-            // 최초 실행 시 샘플 카메라 등록
-            await using var countCommand =
-                _dataSource.CreateCommand(
-                    "SELECT COUNT(*) FROM cameras");
-
-            long count = Convert.ToInt64(
-                await countCommand.ExecuteScalarAsync());
-
-            if (count == 0)
-            {
-                await SaveCameraAsync(new Camera
-                {
-                    CameraId = "CAM-01",
-                    Name = "정문",
-                    Building = "건물 A",
-                    IpAddress = "192.168.0.101",
-                    RtspUrl = "rtsp://192.168.0.101:554/stream1"
-                });
-
-                await SaveCameraAsync(new Camera
-                {
-                    CameraId = "CAM-02",
-                    Name = "후문",
-                    Building = "건물 A",
-                    IpAddress = "192.168.0.102",
-                    RtspUrl = "rtsp://192.168.0.102:554/stream1"
-                });
-
-                await SaveCameraAsync(new Camera
-                {
-                    CameraId = "CAM-03",
-                    Name = "주차장",
-                    Building = "건물 B",
-                    IpAddress = "192.168.0.103",
-                    RtspUrl = "rtsp://192.168.0.103:554/stream1"
-                });
-
-                await SaveCameraAsync(new Camera
-                {
-                    CameraId = "CAM-04",
-                    Name = "로비",
-                    Building = "건물 B",
-                    IpAddress = "192.168.0.104",
-                    RtspUrl = "rtsp://192.168.0.104:554/stream1"
-                });
-            }
         }
 
-        // 카메라 그룹 존재 여부 확인 및 생성
-        private async Task EnsureCameraGroupAsync(string name)
+        private static string GroupName(string input)
         {
+            var name = input.Trim();
+            if (name.Length is 0 or > 100 || name.Any(char.IsControl) || DiagnosticText.Redact(name) != name)
+                throw new ArgumentException("그룹 이름은 주소나 제어 문자를 제외한 1~100자로 입력하세요.");
+            return name;
+        }
+
+        internal async Task<CameraGroup> CreateGroupAsync(string input)
+        {
+            string name = GroupName(input);
             await using var command = _dataSource.CreateCommand(
-                """
-                INSERT INTO camera_groups(name)
-                VALUES ($1)
-                ON CONFLICT (name) DO NOTHING
-                """);
-
+                "INSERT INTO camera_groups(name) VALUES ($1) RETURNING id, xmin::text");
             command.Parameters.AddWithValue(name);
+            await using var reader = await command.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            return new CameraGroup(name) { Id = reader.GetInt64(0), Version = reader.GetString(1) };
+        }
 
-            await command.ExecuteNonQueryAsync();
+        internal async Task RenameGroupAsync(CameraGroup group, string input)
+        {
+            string name = GroupName(input);
+            await using var command = _dataSource.CreateCommand(
+                "UPDATE camera_groups SET name=$1 WHERE id=$2 AND xmin::text=$3 RETURNING xmin::text");
+            command.Parameters.AddWithValue(name);
+            command.Parameters.AddWithValue(group.Id);
+            command.Parameters.AddWithValue(group.Version);
+            var version = await command.ExecuteScalarAsync() as string
+                ?? throw new InvalidOperationException("그룹이 변경되거나 삭제되었습니다. 앱을 다시 열어 확인하세요.");
+            group.Rename(name, version);
+        }
+
+        internal async Task DeleteGroupAsync(CameraGroup group)
+        {
+            await using var command = _dataSource.CreateCommand("""
+                DELETE FROM camera_groups WHERE id=$1 AND xmin::text=$2
+                AND NOT EXISTS (SELECT 1 FROM cameras WHERE group_id=$1)
+                """);
+            command.Parameters.AddWithValue(group.Id);
+            command.Parameters.AddWithValue(group.Version);
+            if (await command.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("그룹이 변경되었거나 카메라가 있습니다. 소속과 최신 상태를 확인하세요.");
         }
 
         // 카메라 등록
@@ -312,7 +291,6 @@ namespace VideoMonitor.Services
         internal async Task SaveCameraAsync(Camera camera, bool allowUpdate)
         {
             string stored = StoredAddress(camera);
-            await EnsureCameraGroupAsync(camera.Building);
 
             const string sql = """
                 INSERT INTO cameras
@@ -328,7 +306,7 @@ namespace VideoMonitor.Services
                 (
                     $1,
                     $2,
-                    (SELECT id FROM camera_groups WHERE name = $3),
+                    (SELECT id FROM camera_groups WHERE name = $3 AND ($7=0 OR id=$7) FOR SHARE),
                     $4,
                     $5,
                     NOW()
@@ -352,6 +330,7 @@ namespace VideoMonitor.Services
             command.Parameters.AddWithValue(camera.IpAddress);
             command.Parameters.AddWithValue(stored);
             command.Parameters.AddWithValue(allowUpdate);
+            command.Parameters.AddWithValue(camera.GroupId);
 
             camera.AddressVersion = await command.ExecuteScalarAsync() as DateTime?
                 ?? throw new InvalidOperationException("카메라가 이미 등록되어 있습니다.");
@@ -372,21 +351,21 @@ namespace VideoMonitor.Services
         internal async Task UpdateCameraAsync(string originalCameraId, Camera camera,
             DateTime? expectedVersion, bool keepAddress)
         {
+            if (originalCameraId != camera.CameraId)
+                throw new InvalidOperationException("등록된 카메라 ID는 변경할 수 없습니다.");
             // 유지 시 기존 평문이나 다른 PC의 보호 데이터를 다시 쓰지 않는다.
             string stored = keepAddress ? "" : StoredAddress(camera);
-            await EnsureCameraGroupAsync(camera.Building);
 
             const string sql = """
                 UPDATE cameras
                 SET
-                    camera_id = $1,
                     name = $2,
                     group_id =
-                        (SELECT id FROM camera_groups WHERE name = $3),
+                        (SELECT id FROM camera_groups WHERE name = $3 AND ($6=0 OR id=$6) FOR SHARE),
                     ip_address = $4,
                     rtsp_url = CASE WHEN $7 THEN rtsp_url ELSE $5 END,
                     updated_at = NOW()
-                WHERE camera_id = $6 AND ($8::timestamptz IS NULL OR updated_at = $8)
+                WHERE camera_id = $1 AND ($8::timestamptz IS NULL OR updated_at = $8)
                 RETURNING updated_at
                 """;
 
@@ -397,7 +376,7 @@ namespace VideoMonitor.Services
             command.Parameters.AddWithValue(camera.Building);
             command.Parameters.AddWithValue(camera.IpAddress);
             command.Parameters.AddWithValue(stored);
-            command.Parameters.AddWithValue(originalCameraId);
+            command.Parameters.AddWithValue(camera.GroupId);
             command.Parameters.AddWithValue(keepAddress);
             command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)expectedVersion ?? DBNull.Value);
 
@@ -407,90 +386,50 @@ namespace VideoMonitor.Services
         }
 
         // 카메라 삭제
-        public async Task DeleteCameraAsync(string cameraId)
+        public async Task DeleteCameraAsync(string cameraId, DateTime? expectedVersion = null)
         {
-            const string sql = """
-                DELETE FROM cameras
-                WHERE camera_id = $1
-                """;
+            var journal = new RecordingJournal(_storage.RecordingPath, RecordingScope);
+            if (await Task.Run(() => journal.HasPendingCamera(cameraId)))
+                throw new InvalidOperationException("등록 대기 또는 확인이 필요한 녹화가 있습니다. 복구를 먼저 확인하세요.");
 
-            await using var command = _dataSource.CreateCommand(sql);
-
+            await using var command = _dataSource.CreateCommand("""
+                DELETE FROM cameras WHERE camera_id=$1 AND ($2::timestamptz IS NULL OR updated_at=$2)
+                """);
             command.Parameters.AddWithValue(cameraId);
-
-            await command.ExecuteNonQueryAsync();
+            command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)expectedVersion ?? DBNull.Value);
+            if (await command.ExecuteNonQueryAsync() != 1)
+                throw new InvalidOperationException("카메라가 변경되거나 삭제되었습니다. 최신 상태를 확인하세요.");
         }
 
-        // 카메라 목록 조회
+        // 빈 그룹과 카메라를 같은 시점의 결과로 읽는다.
         public async Task<List<CameraGroup>> LoadCameraGroupsAsync()
         {
             var groups = new List<CameraGroup>();
-
-            var groupMap = new Dictionary<string, CameraGroup>(
-                StringComparer.OrdinalIgnoreCase);
-
-            const string groupSql = """
-                SELECT name
-                FROM camera_groups
-                ORDER BY name
-                """;
-
-            await using (var command = _dataSource.CreateCommand(groupSql))
-            await using (var reader = await command.ExecuteReaderAsync())
+            await using var command = _dataSource.CreateCommand("""
+                SELECT g.id, g.name, g.xmin::text, c.camera_id, c.name, c.ip_address, c.rtsp_url, c.updated_at
+                FROM camera_groups g LEFT JOIN cameras c ON c.group_id=g.id
+                ORDER BY g.name, g.id, c.camera_id
+                """);
+            await using var reader = await command.ExecuteReaderAsync();
+            CameraGroup? group = null;
+            while (await reader.ReadAsync())
             {
-                while (await reader.ReadAsync())
+                var id = reader.GetInt64(0);
+                if (group?.Id != id)
                 {
-                    string name = reader.GetString(0);
-
-                    var group = new CameraGroup(name);
-
+                    group = new CameraGroup(reader.GetString(1)) { Id = id, Version = reader.GetString(2) };
                     groups.Add(group);
-                    groupMap[name] = group;
                 }
-            }
-
-            const string cameraSql = """
-                SELECT
-                    c.camera_id,
-                    c.name,
-                    g.name,
-                    c.ip_address,
-                    c.rtsp_url,
-                    c.updated_at
-                FROM cameras c
-                INNER JOIN camera_groups g
-                    ON c.group_id = g.id
-                ORDER BY c.camera_id
-                """;
-
-            await using (var command = _dataSource.CreateCommand(cameraSql))
-            await using (var reader = await command.ExecuteReaderAsync())
-            {
-                while (await reader.ReadAsync())
+                if (reader.IsDBNull(3)) continue;
+                var camera = new Camera
                 {
-                    string building = reader.GetString(2);
-
-                    if (!groupMap.TryGetValue(building, out var group))
-                    {
-                        group = new CameraGroup(building);
-                        groups.Add(group);
-                        groupMap[building] = group;
-                    }
-
-                    var camera = new Camera
-                    {
-                        CameraId = reader.GetString(0),
-                        Name = reader.GetString(1),
-                        Building = building,
-                        IpAddress = reader.GetString(3),
-                        AddressVersion = reader.GetDateTime(5)
-                    };
-                    RtspAddress.Load(camera, reader.GetString(4));
-
-                    group.Cameras.Add(camera);
-                }
+                    CameraId = reader.GetString(3), Name = reader.GetString(4),
+                    GroupId = id, Building = group.Name, IpAddress = reader.GetString(5),
+                    AddressVersion = reader.GetDateTime(7)
+                };
+                RtspAddress.Load(camera, reader.GetString(6));
+                group.Cameras.Add(camera);
             }
-
             return groups;
         }
 

@@ -83,16 +83,13 @@ namespace VideoMonitor.Services
             lock (_sync) return _services.ContainsKey(id) || _pending.ContainsKey(id);
         }
 
-        public bool IsRecording(string cameraId)
+        internal bool? ProcessRunning(string cameraId)
         {
             lock (_sync)
-            {
-                return _services.TryGetValue(
-                    cameraId,
-                    out RecordingService? service)
-                    && service.IsRecording;
-            }
+                return _services.TryGetValue(cameraId, out var service) ? service.ProcessRunning : false;
         }
+
+        public bool IsRecording(string cameraId) => ProcessRunning(cameraId) == true;
 
         // 현재 녹화 중인 카메라 목록
         public IReadOnlyList<string> ActiveCameraIds

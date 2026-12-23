@@ -21,6 +21,11 @@ public sealed record CameraReconnectState(string CameraId, string CameraName, lo
     public string? LastErrorMessage { get; init; }
     public string? RecoveryKind { get; init; }
 
+    public string Detail =>
+        $"마지막 시도 {LastAttemptAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—"}\n" +
+        $"다음 예정 {NextAttemptAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "—"}\n" +
+        $"최근 재접속 오류 {DiagnosticText.Redact(LastErrorMessage ?? "—")}";
+
     public string Label
     {
         get

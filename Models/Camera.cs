@@ -36,6 +36,20 @@ namespace VideoMonitor.Models
             set => SetField(ref _ipAddress, value);
         }
 
+        internal long GroupId { get; set; }
+
+        private bool? _recording = false;
+        public bool? Recording
+        {
+            get => _recording;
+            internal set
+            {
+                if (SetField(ref _recording, value))
+                    PropertyChanged?.Invoke(this, new(nameof(RecordingLabel)));
+            }
+        }
+        public string RecordingLabel => Recording switch { true => "REC: ON", false => "REC: OFF", _ => "REC: 확인 중" };
+
         internal bool AddressLocked { get; set; }
         internal bool LegacyCredentials { get; set; }
         internal DateTime? AddressVersion { get; set; }

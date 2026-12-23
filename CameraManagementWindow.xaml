@@ -46,6 +46,26 @@
 
                 <DockPanel>
 
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+                        <TextBlock Text="그룹 관리" FontSize="15" FontWeight="Bold"/>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="GroupList" ItemsSource="{Binding CameraGroups}" DisplayMemberPath="Name"
+                                      Padding="6" SelectionChanged="GroupList_SelectionChanged"/>
+                            <TextBox Grid.Column="1" x:Name="GroupNameBox" MaxLength="100" Margin="8,0,0,0"
+                                     ToolTip="새 그룹 이름 또는 변경할 이름" Padding="6"/>
+                        </Grid>
+                        <UniformGrid Columns="3" Margin="0,6,0,0">
+                            <Button x:Name="CreateGroup" Content="그룹 생성" Padding="6" Click="Group_Click"/>
+                            <Button x:Name="RenameGroup" Content="이름 변경" Margin="6,0" Click="Group_Click"/>
+                            <Button x:Name="DeleteGroup" Content="빈 그룹 삭제" Click="Group_Click"/>
+                        </UniformGrid>
+                        <TextBlock Text="오른쪽에 이름을 입력하세요. 그룹 삭제 전 소속 카메라를 먼저 이동하세요."
+                                   TextWrapping="Wrap" Foreground="#94A3B8" Margin="0,6,0,0"/>
+                    </StackPanel>
                     <TextBlock DockPanel.Dock="Top"
                                Text="등록된 카메라 목록"
                                FontSize="15"
@@ -117,7 +137,8 @@
                                FontWeight="Bold"
                                Margin="0,0,0,18"/>
 
-                    <TextBlock Text="카메라 ID"/>
+                    <Button Content="새 카메라 입력" Padding="5" Margin="0,0,0,8" Click="NewCamera_Click"/>
+                    <TextBlock Text="카메라 ID · 등록 후 변경 불가"/>
                     <TextBox x:Name="CameraIdBox"
                              Margin="0,5,0,12"
                              Padding="7"/>
@@ -154,7 +175,7 @@
                     <TextBlock TextWrapping="Wrap" Foreground="#CBD5E1" Margin="0,0,0,12"
                                Text="인증 주소는 이 Windows 계정으로 보호됩니다. 다른 계정이나 PC에서는 재입력이 필요할 수 있습니다."/>
 
-                    <Button Content="카메라 등록"
+                    <Button x:Name="AddCamera" Content="카메라 등록"
                             Click="AddButton_Click"
                             Margin="0,3,0,8"/>
 

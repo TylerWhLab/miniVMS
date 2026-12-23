@@ -108,23 +108,23 @@
         Background="#334155"
         BorderBrush="#334155"/>
 
-                <Button Content="전체 녹화 시작"
+                <Button Content="전체 녹화 시작" ToolTip="관제 배정과 관계없이 등록된 모든 카메라의 녹화를 요청합니다."
         Background="#92400E"
         BorderBrush="#92400E"
         Click="StartAllRecording_Click"/>
 
-                <Button Content="전체 녹화 정지"
+                <Button Content="전체 녹화 정지" ToolTip="타일 밖을 포함한 모든 녹화 세션을 정지합니다."
         Background="#991B1B"
         BorderBrush="#991B1B"
         Click="StopAllRecording_Click"/>
 
 
-                <Button Content="녹화 시작"
+                <Button Content="녹화 시작" ToolTip="트리에서 선택한 한 대의 녹화를 요청합니다."
                     Background="#B45309"
                     BorderBrush="#B45309"
                     Click="StartRecording_Click"/>
 
-                <Button Content="녹화 정지"
+                <Button Content="녹화 정지" ToolTip="트리에서 선택한 한 대의 녹화를 정지합니다."
                     Background="#991B1B"
                     BorderBrush="#991B1B"
                     Click="StopRecording_Click"/>
@@ -171,7 +171,7 @@
                                    FontSize="16"
                                    FontWeight="Bold"/>
 
-                        <TextBlock Text="등록된 카메라 장비"
+                        <TextBlock Text="관제 최대 4대 · 등록 및 녹화는 별도"
                                    FontSize="11"
                                    Foreground="#94A3B8"
                                    Margin="0,5,0,0"/>
@@ -190,7 +190,15 @@
                                    Foreground="#60A5FA"
                                    TextWrapping="Wrap"
                                    Margin="0,5,0,0"/>
-                        <Button Content="자동 재접속 설정" Click="ReconnectSettings_Click"
+                    <TextBlock Text="미배정 카메라 연결 위치" Foreground="#94A3B8" Margin="0,9,0,4"/>
+                    <ComboBox x:Name="TargetSlot" SelectedIndex="0" Padding="5">
+                        <ComboBoxItem Content="빈 슬롯 자동 선택"/>
+                        <ComboBoxItem Content="슬롯 1"/>
+                        <ComboBoxItem Content="슬롯 2"/>
+                        <ComboBoxItem Content="슬롯 3"/>
+                        <ComboBoxItem Content="슬롯 4"/>
+                    </ComboBox>
+                    <Button Content="자동 재접속 설정" Click="ReconnectSettings_Click"
                                 Background="#1E293B" BorderBrush="#475569" Margin="0,12,0,0"/>
                         <Button Content="시스템 진단" Click="Diagnostics_Click"
                                 Background="#1E293B" BorderBrush="#475569" Margin="0,6,0,0"/>
@@ -249,7 +257,7 @@
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding Health.IsFault}" Value="True">
                                                             <Setter Property="Foreground" Value="#FCA5A5"/>
-                                                            <Setter Property="ToolTip" Value="{Binding Health.LastErrorMessage}"/>
+                                                            <Setter Property="ToolTip" Value="{Binding Health.StatusDetail}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -258,7 +266,20 @@
                                         <TextBlock Text="{Binding Health.DurationText}" FontSize="11"
                                                    Margin="8,0,0,0" Foreground="#FCA5A5"/>
                                     </StackPanel>
-                                    <TextBlock Text="{Binding Reconnect.Label}" Foreground="#93C5FD"
+                                    <TextBlock Text="{Binding RecordingLabel}" FontWeight="SemiBold" FontSize="11"
+                                               ToolTip="녹화 프로세스 실행 여부입니다. 영상 유입이나 파일 등록과 다릅니다.">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="#94A3B8"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Recording}" Value="True">
+                                                        <Setter Property="Foreground" Value="#F87171"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding Reconnect.Label}" ToolTip="{Binding Reconnect.Detail}" Foreground="#93C5FD"
                                                FontSize="11" TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding Reconnect.LastErrorMessage}" FontSize="10"
                                                TextTrimming="CharacterEllipsis" Foreground="#FCA5A5"
@@ -344,7 +365,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock x:Name="Cam01Title" Text="CAM-01 | 미등록" TextTrimming="CharacterEllipsis"
+                                <TextBlock x:Name="Cam01Title" Text="1  |  빈 슬롯" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -404,7 +425,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock x:Name="Cam02Title" Text="CAM-02 | 미등록" TextTrimming="CharacterEllipsis"
+                                <TextBlock x:Name="Cam02Title" Text="2  |  빈 슬롯" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -464,7 +485,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock x:Name="Cam03Title" Text="CAM-03 | 미등록" TextTrimming="CharacterEllipsis"
+                                <TextBlock x:Name="Cam03Title" Text="3  |  빈 슬롯" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>
@@ -524,7 +545,7 @@
                             </Grid.RowDefinitions>
 
                             <Border Background="#1E293B">
-                                <TextBlock x:Name="Cam04Title" Text="CAM-04 | 미등록" TextTrimming="CharacterEllipsis"
+                                <TextBlock x:Name="Cam04Title" Text="4  |  빈 슬롯" TextTrimming="CharacterEllipsis"
                                            VerticalAlignment="Center"
                                            Margin="10,0"
                                            FontWeight="Bold"/>

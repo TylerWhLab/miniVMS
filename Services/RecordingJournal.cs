@@ -55,6 +55,29 @@ internal sealed class RecordingJournal(string root, string scope)
         return names;
     }
 
+    // 카메라 삭제 시 보류 마커를 지우거나 재처리하지 않는다. 판독 불가 시에도 삭제를 보류한다.
+    internal bool HasPendingCamera(string cameraId)
+    {
+        if (!RecordingService.ValidCameraId(cameraId)) return true;
+        lock (Sync)
+        {
+            if (HasFolder(_root))
+            {
+                foreach (string path in Directory.EnumerateFileSystemEntries(Folder(_root)))
+                {
+                    if (!path.EndsWith(".json", StringComparison.Ordinal) ||
+                        StringComparer.OrdinalIgnoreCase.Equals(Read(path).Row.CameraId, cameraId))
+                        return true;
+                }
+            }
+        }
+        // 저널 저장 실패로 CSV만 남은 경우에도 등록 근거를 보호한다.
+        var directory = Path.Combine(_root, cameraId);
+        if (!Exists(directory)) return false;
+        CheckLinks(directory);
+        return ListedFiles(directory, default).Any();
+    }
+
     internal static bool Pending(string root, string path)
     {
         var file = Marker(root, path);
