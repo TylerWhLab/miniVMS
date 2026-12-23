@@ -55,7 +55,7 @@ RTSP 실시간 영상과 녹화본을 다시 보는 WPF 데스크톱 프로젝�
 flowchart LR
   C[RTSP] --> V[LibVLC 관제]
   C --> F[FFmpeg]
-  F --> S[MP4와 세그먼트 CSV]
+  F --> S["MP4와<br/>세그먼트 CSV"]
   S --> J[검사와 등록 저널]
   J --> D[(PostgreSQL)]
   V --> W[WPF]
@@ -65,6 +65,7 @@ flowchart LR
   W --> M[감시와 보존 정책]
   M --> D
 ```
+FFmpeg의 segment CSV 기능을 사용하면 분할 녹화하면서 각 영상의 파일명, 시작 시간, 종료 시간을 CSV로 기록
 
 ## 사용한 영상
 영상은 테스트용으로 만든 WPF 실시간 시계앱을 ffmpeg로 실시간 송출(https://github.com/TylerWhLab/VmsTestClock)
