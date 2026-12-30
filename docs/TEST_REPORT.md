@@ -1,4 +1,34 @@
-# 17.6-D 시험 기록
+# VideoMonitor 시험 기록
+
+## 2026-12-31 · 20단계 검증 정리
+
+기준 커밋 652d194. UI 수정은 main에 반영됐다. 검증 범위는 아래 항목으로 한정한다.
+
+| 근거 | 결과 | 한계 |
+|---|---|---|
+| 커밋의 추적 파일을 별도 짧은 경로에 추출해 Release 빌드 | 경고 0, 오류 0 | 로컬 NuGet 캐시 사용, 취약점 감사 제외. 원래 작업 폴더의 실행 파일 잠금 해소 여부는 미확인 |
+| DiagnosticsTests Release 재실행 | 54개 PASS. 비표시 WPF에서 100·125·150% 배치와 그래프, CSV 동작 등을 검사 | 실제 디스플레이 조작과 전체 회귀 스크립트는 이번에 실행하지 않음 |
+| [기본 4채널](screenshots/stage20/20_01_header_fixed_4.png) · [최소 창](screenshots/stage20/20_02_header_minimum.png) | 제목 전체 표시, 버튼 한 줄과 두 줄 확인 | 반복 크기 변경 및 Esc 복귀 횟수는 알 수 없음 |
+| [41분 6초 진단](screenshots/stage20/20_05_diagnostics_40min.png) | 494건, CPU 10.27%, 본체 Working Set 552.1 MiB, 두 선 표시. 관제 4, 녹화 4, 재생 0 | 그 시점의 표시에 한함. 40분 내내 녹화 또는 그래프 무중단을 뜻하지 않음 |
+
+### 진단 CSV 대조
+
+2026-12-30 17:48:24.877~18:31:39.705 KST에 걸친 520개 데이터 행이다. 첫 표본과 마지막 표본 사이 약 43분 15초, UptimeSeconds 기준 519개 간격은 4.740~5.421초다. 494번째 행의 측정 시각과 CPU, Working Set이 캡처와 반올림 범위에서 일치했다.
+
+마지막 357개 표본에서 관제 플레이어·녹화 프로세스·녹화 카메라가 각각 4였다. 해당 구간은 18:01:59.732~18:31:39.705로 약 29분 40초다. 전체 표본에서 재생 플레이어는 0이었다. 이 계수로 파일 재생 가능성이나 프레임 누락을 판정할 수 없다.
+
+로컬 파일 20_diagnostics_continuous.csv는 25열이다. 소유 FFmpeg CPU·Working Set과 MissingSamples 열이 없어 28열 성능 로그의 실환경 증거로 쓰지 않는다. 실제 4채널에서 기록 시작 → 진단 창 닫기 → 15초 이상 대기 → 재열기 → 기록 중지 후 28열, 표본 증가, 시간 간격과 누락 수를 확인할 것. 기존 파일은 보존한다.
+
+### 재현 명령
+
+~~~powershell
+dotnet build .\VideoMonitor.csproj -c Release
+dotnet run --project .\DiagnosticsTests\DiagnosticsTests.csproj -c Release
+~~~
+
+기존 작업 기록의 MSB3027·MSB3021은 실행 중인 exe 잠금이었다. 이번 격리 시험의 긴 임시 경로에서는 LibVLC 파일 복사 시 260자 경로 제한으로 MSB3021이 발생했다. 짧은 경로에 같은 커밋을 다시 추출해 해결했다. 같은 오류 코드라도 메시지와 대상 경로를 함께 확인한다.
+
+## 17.6-D 시험 기록
 
 > **18단계 근거 대조 · 2026-12-23**
 > [최초 감사 53개](REQUIREMENTS_AUDIT.md) → [최종 판정](REQUIREMENTS_FINAL_AUDIT.md)은 구현 충족 47개·부분 6개다. 아래 기록은 17.6-D 당시 실행 결과이며 이번 문서화에서는 재실행하지 않았다. [경로 대조](REQUIREMENTS_FIX_D_RECHECK.md)와 [시계열 재집계](PERFORMANCE_REPORT.md)를 함께 본다.
