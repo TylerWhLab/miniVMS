@@ -1,0 +1,25 @@
+# MediaMTX v1.22.1, dedicated loopback instance
+rtsp: true
+rtspAddress: 127.0.0.1:58554
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+api: false
+metrics: false
+pprof: false
+playback: false
+
+pathDefaults:
+  source: publisher
+  overridePublisher: false
+  record: false
+
+paths:
+  d1: {}
+  d2: {}
+  d3: {}
+  d4: {}
