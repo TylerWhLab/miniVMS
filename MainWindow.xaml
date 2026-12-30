@@ -30,7 +30,7 @@
     <Grid Margin="16">
 
         <Grid.RowDefinitions>
-            <RowDefinition Height="65"/>
+            <RowDefinition Height="Auto" MinHeight="65"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -50,11 +50,11 @@
         <!-- 상단 헤더 -->
         <Grid Grid.Row="0" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <StackPanel VerticalAlignment="Center">
+            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="VIDEOMONITOR"
                            FontSize="22"
                            FontWeight="Bold"
@@ -65,14 +65,18 @@
                            Foreground="#94A3B8"/>
             </StackPanel>
 
-            <StackPanel Grid.Column="1"
-                        Orientation="Horizontal"
-                        VerticalAlignment="Center">
-                
+            <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                <WrapPanel.Resources>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                        <Setter Property="Padding" Value="10,8"/>
+                        <Setter Property="Margin" Value="4,3,0,3"/>
+                    </Style>
+                </WrapPanel.Resources>
+
                 <Border Background="#1E293B"
                         CornerRadius="5"
                         Padding="12,8"
-                        Margin="0,0,10,0">
+                        Margin="0,3,10,3">
 
                     <TextBlock x:Name="ConnectionStateText"
                                Text="SYSTEM READY"
@@ -81,10 +85,8 @@
                 </Border>
 
                 <Button Content="저장소 관리"
-        Width="110"
-        Height="32"
-        Margin="5,0,0,0"
-        Click="StorageManagement_Click"/>
+                        MinWidth="110"
+                        Click="StorageManagement_Click"/>
 
                 <Button Content="녹화 검색 / 재생"
         Background="#1D4ED8"
@@ -142,7 +144,7 @@
                         Background="#475569"
                         BorderBrush="#475569"
                         Click="DisconnectTest_Click"/>
-            </StackPanel>
+            </WrapPanel>
         </Grid>
 
         <!-- 메인 영역 -->
