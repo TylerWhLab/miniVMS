@@ -4,41 +4,84 @@
         Title="VideoMonitor · 시스템 진단" Width="720" Height="770"
         MinWidth="490" MinHeight="400" WindowStartupLocation="CenterOwner"
         Background="#0B1120" Foreground="#E2E8F0" FontFamily="Malgun Gothic">
-    <DockPanel Margin="22">
-        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,16">
+    <Window.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <SolidColorBrush x:Key="CpuColor" Color="#60A5FA"/>
+        <SolidColorBrush x:Key="MemoryColor" Color="#4ADE80"/>
+        <SolidColorBrush x:Key="LabelColor" Color="#CBD5E1"/>
+        <SolidColorBrush x:Key="RuleColor" Color="#2A374B"/>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="#0F172A"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Foreground" Value="#475569"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#60A5FA"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel Margin="18,8">
+        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
             <TextBlock Text="시스템 진단" FontSize="21" FontWeight="Bold"/>
-            <TextBlock x:Name="Stamp" Text="첫 측정 대기 중…" Foreground="#93C5FD" Margin="0,5,0,0"/>
+            <TextBlock x:Name="Stamp" Text="첫 측정 대기 중…" Foreground="#93C5FD" Margin="0,3,0,0"/>
         </StackPanel>
-        <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+        <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
             <WrapPanel>
-                <Button Content="최근 CSV 내보내기" x:Name="ExportButton" Click="Export_Click"
-                        Padding="14,8" Background="#1E40AF" Foreground="White" BorderThickness="0" IsEnabled="False"/>
-                <Button Content="연속 기록 시작" x:Name="RecordButton" Click="Record_Click" Margin="10,0,0,0"
-                        Padding="14,8" Background="#166534" Foreground="White" BorderThickness="0"/>
+                <Button Content="최근 진단 데이터 내보내기" x:Name="ExportButton" Click="Export_Click"
+                        Background="#1E40AF" IsEnabled="False"/>
+                <Button Content="성능 로그 기록 시작" x:Name="RecordButton" Click="Record_Click" Margin="10,0,0,0"
+                        Background="#166534"/>
             </WrapPanel>
-            <TextBlock x:Name="ExportInfo" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="#CBD5E1"/>
-            <TextBlock x:Name="RecordingInfo" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#93C5FD"/>
+            <ScrollViewer x:Name="FileDetails" MaxHeight="116" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                <StackPanel>
+                    <TextBlock x:Name="ExportInfo" Foreground="#CBD5E1"/>
+                    <Border BorderBrush="#22C55E" BorderThickness="3,0,0,0" Padding="9,0,0,0" Margin="0,6,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="RecordingGuide" Foreground="#CBD5E1"
+                                       Text="시스템 성능 및 동작 상태를 5초마다 CSV 파일에 저장합니다. 진단 창을 닫아도 기록은 계속됩니다."/>
+                            <TextBlock x:Name="RecordingInfo" Foreground="#E2E8F0"/>
+                            <TextBlock x:Name="RecordingPath" Foreground="#93C5FD"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
         </StackPanel>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#111827" Padding="16">
-            <StackPanel>
-                <StackPanel.Resources>
-                    <Style TargetType="TextBlock">
-                        <Setter Property="LineHeight" Value="24"/>
-                        <Setter Property="TextWrapping" Value="Wrap"/>
-                        <Setter Property="FontSize" Value="14"/>
-                    </Style>
-                </StackPanel.Resources>
-                <TextBlock Text="프로세스" Foreground="#60A5FA" FontWeight="Bold"/>
-                <TextBlock x:Name="ProcessInfo"/>
-                <TextBlock x:Name="TrendInfo" Foreground="#93C5FD" Margin="0,8,0,0"/>
-                <Grid Background="#0B1120" Height="86" ClipToBounds="True">
-                    <Path x:Name="CpuLine" Stroke="#60A5FA" StrokeThickness="1.7"/>
-                    <Path x:Name="MemoryLine" Stroke="#4ADE80" StrokeThickness="1.7"/>
+        <ScrollViewer x:Name="Details" VerticalScrollBarVisibility="Auto" Background="#111827" Padding="14,8">
+            <StackPanel TextElement.FontSize="13">
+                <TextBlock Text="프로세스" Style="{StaticResource SectionTitle}"/>
+                <Grid x:Name="ProcessTable"/>
+                <WrapPanel Margin="0,8,0,3">
+                    <TextBlock x:Name="TrendInfo" Foreground="#CBD5E1" Margin="0,0,12,0"/>
+                    <TextBlock x:Name="TrendStatus" Foreground="#FCD34D"/>
+                </WrapPanel>
+                <TextBlock x:Name="CpuLegend" Foreground="{StaticResource CpuColor}"
+                           Text="파란선: CPU 사용률 (0–100%)"/>
+                <TextBlock x:Name="MemoryLegend" Foreground="{StaticResource MemoryColor}"/>
+                <Grid x:Name="TrendArea" Background="#0B1120" Height="86" ClipToBounds="True" Margin="0,5,0,0">
+                    <Path x:Name="CpuLine" Stroke="{StaticResource CpuColor}" StrokeThickness="1.7" StrokeLineJoin="Round"/>
+                    <Path x:Name="MemoryLine" Stroke="{StaticResource MemoryColor}" StrokeThickness="1.7" StrokeLineJoin="Round"/>
                 </Grid>
-                <TextBlock Text="영상 및 녹화" Foreground="#60A5FA" FontWeight="Bold" Margin="0,14,0,0"/>
-                <TextBlock x:Name="VideoInfo"/>
-                <TextBlock Text="서비스" Foreground="#60A5FA" FontWeight="Bold" Margin="0,14,0,0"/>
-                <TextBlock x:Name="ServiceInfo"/>
+                <TextBlock Text="영상 및 녹화" Style="{StaticResource SectionTitle}" Margin="0,8,0,4"/>
+                <Grid x:Name="VideoTable"/>
+                <TextBlock Text="서비스" Style="{StaticResource SectionTitle}" Margin="0,8,0,4"/>
+                <Grid x:Name="ServiceTable"/>
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

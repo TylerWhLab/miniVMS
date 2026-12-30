@@ -97,7 +97,7 @@ try {
             Invoke-ValidationStep Playback $dotnet @($auto,'--playback-guards') 66
             Invoke-ValidationStep Stability $dotnet @($auto,'--stability') 31
             Invoke-ValidationStep Watchdog $dotnet @('WatchdogTests/bin/Debug/net10.0-windows/WatchdogTests.dll') 68
-            Invoke-ValidationStep Diagnostics $dotnet @('DiagnosticsTests/bin/Debug/net10.0-windows/DiagnosticsTests.dll') 22
+            Invoke-ValidationStep Diagnostics $dotnet @('DiagnosticsTests/bin/Debug/net10.0-windows/DiagnosticsTests.dll') 54
         }
     }
 } finally { Pop-Location }
